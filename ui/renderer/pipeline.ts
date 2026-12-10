@@ -11,7 +11,7 @@ import { visit } from 'unist-util-visit'
 import type { Plugin, Processor } from 'unified'
 import type { Root as HastRoot, Element } from 'hast'
 import { sanitizeOptions } from './sanitize'
-import { resolveImageSrc } from './resolvePath'
+import { localImageUrl, resolveImageSrc } from './resolvePath'
 import { collectBundlePlugins, defaultEnabledBundles } from './bundles'
 import type { BundleId } from './bundles'
 
@@ -73,8 +73,8 @@ function isInlineImageSource(src: string): boolean {
 //
 // WHY we rewrite to markdownviewer://: the custom protocol handler in Rust serves
 // local files securely. file:// would expose any local file path to untrusted
-// markdown content — markdownviewer:// applies canonicalization and is_file() guards
-// before serving any bytes (see protocol.rs).
+// markdown content — markdownviewer:// serves only image files inside the
+// current document's directory, after canonicalization (see protocol.rs).
 const rehypeResolveImages: Plugin<[], HastRoot> = () => {
   return (tree: HastRoot, file): void => {
     const basePath = (file.data['basePath'] as string | undefined) ?? ''
@@ -88,7 +88,7 @@ const rehypeResolveImages: Plugin<[], HastRoot> = () => {
         delete node.properties.src
         return
       }
-      node.properties.src = `markdownviewer://${resolved}`
+      node.properties.src = localImageUrl(resolved)
     })
   }
 }
@@ -159,6 +159,17 @@ export async function renderMarkdown(
   basePath: string,
   enabledBundles: readonly BundleId[] = defaultEnabledBundles(),
 ): Promise<string> {
+  // Shiki's WASM loader now uses Response.bytes(); older WebViews only
+  // provide arrayBuffer(), which has the same body-consumption semantics.
+  if (typeof Response.prototype.bytes !== 'function') {
+    Object.defineProperty(Response.prototype, 'bytes', {
+      configurable: true,
+      writable: true,
+      value: async function (this: Response): Promise<Uint8Array> {
+        return new Uint8Array(await this.arrayBuffer())
+      },
+    })
+  }
   const file = await getProcessor(enabledBundles).process({ value: content, data: { basePath } })
   return String(file)
 }

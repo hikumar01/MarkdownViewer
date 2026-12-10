@@ -49,16 +49,14 @@ describe('collectBundlePlugins', () => {
     const original = BUNDLES.map((b) => b.remarkPlugins)
     try {
       BUNDLES.forEach((b, i) => {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        ;(b as any).remarkPlugins = () => [`p${i}` as unknown as never]
+        b.remarkPlugins = () => [`p${i}` as unknown as never]
       })
       const reversed = [...BUNDLE_IDS].reverse()
       const { remark } = collectBundlePlugins(reversed)
       expect(remark).toEqual(BUNDLES.map((_, i) => `p${i}`))
     } finally {
       BUNDLES.forEach((b, i) => {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        ;(b as any).remarkPlugins = original[i]
+        b.remarkPlugins = original[i]!
       })
     }
   })

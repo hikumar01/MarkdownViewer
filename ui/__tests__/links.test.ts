@@ -178,4 +178,29 @@ describe('attachLinkHandlers', () => {
     click(c.querySelector('a')!)
     expect(navs).toEqual(['/other/x.md'])
   })
+
+  it('prevents default navigation for SVG anchors that use namespaced xlink:href', () => {
+    // `a[href]` does not match xlink:href; the handler must still own the click.
+    const c = makeContainer(
+      '<svg xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="markdownviewer:///tmp/evil.svg"><text>n</text></a></svg>',
+    )
+    const navs: string[] = []
+    attachLinkHandlers(c, (p) => navs.push(p))
+
+    const ev = click(c.querySelector('text')!)
+    expect(ev.defaultPrevented).toBe(true)
+    expect(navs).toEqual([])
+    expect(__invokeCalls).toEqual([])
+  })
+
+  it('routes an SVG xlink:href external link through open_url', () => {
+    const c = makeContainer(
+      '<svg xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="https://example.com/x"><text>n</text></a></svg>',
+    )
+    attachLinkHandlers(c, () => {})
+
+    const ev = click(c.querySelector('text')!)
+    expect(ev.defaultPrevented).toBe(true)
+    expect(__invokeCalls).toEqual([{ cmd: 'open_url', args: { url: 'https://example.com/x' } }])
+  })
 })

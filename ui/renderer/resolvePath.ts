@@ -38,6 +38,23 @@ export function resolveImageSrc(basePath: string, src: string): string {
   return resolveWithinBase(basePath, src) ?? ''
 }
 
+// Builds the URL the Rust `markdownviewer` scheme handler serves `path` from.
+// WebKit (macOS/Linux) loads custom schemes as markdownviewer://localhost/…;
+// WebView2 (Windows) exposes them as http://markdownviewer.localhost/… — the
+// same mapping Tauri's convertFileSrc uses (unavailable in the render worker).
+// The host is required: wry parses request URLs with the `http` crate, which
+// rejects the empty authority of markdownviewer:///path, answering 404.
+export function localImageUrl(
+  path: string,
+  userAgent: string = globalThis.navigator?.userAgent ?? '',
+): string {
+  const origin = /\bWindows\b/.test(userAgent)
+    ? 'http://markdownviewer.localhost'
+    : 'markdownviewer://localhost'
+  const encoded = path.split('/').map(encodeURIComponent).join('/')
+  return origin + (encoded.startsWith('/') ? encoded : `/${encoded}`)
+}
+
 // Resolves a relative markdown link `href` against `basePath` for click
 // navigation in links.ts. Drops any `?query`/`#fragment` before delegating to
 // the shared traversal-safe resolver. Returns null on any rejection.

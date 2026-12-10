@@ -1,162 +1,378 @@
 # Markdown Viewer
 
-A fast, offline-first desktop Markdown viewer for local documentation, diagrams, and code-heavy notes. Built with Tauri v2, it keeps filesystem access in Rust and renders in the OS WebView without uploading document content or depending on a remote service.
+Read local documentation, browse a project folder, and make quick edits without
+uploading files or opening a full IDE. A Tauri desktop app with a Rust backend,
+TypeScript frontend, and the OS WebView.
 
 ## Features
 
-- GitHub-flavored Markdown rendering (tables, strikethrough, task lists, footnotes, raw HTML)
-- Mermaid diagram rendering — all types (flowchart, sequence, class, ER, Gantt, git, pie, mindmap, and more)
-- Syntax-highlighted code blocks with dual light/dark themes (Shiki, 100+ languages)
-- Local image rendering via `markdownviewer://` custom protocol; remote image and font loads are blocked by CSP
-- File → Open File… (`Cmd+O`), drag-and-drop, Finder double-click, deep links (`markdownviewer:///path`)
-- File → Open Recent — last 10 files, persisted across restarts
-- Optional split editor/preview (View → Edit Mode, `Cmd+E`) with live preview, scroll sync, and explicit **Save** (`Cmd+S`) / **Save As…** (`Cmd+Shift+S`)
-- Live reload when the file changes on disk (FSEvents / ReadDirectoryChangesW)
-- Back/Forward navigation history (`Cmd+[` / `Cmd+]`); relative `.md` link following
-- Floating Table of Contents with scroll-spy (`Cmd+Shift+T`)
-- In-document search with real-time highlighting and match navigation (`Cmd+F`)
-- External link preview tooltip; anchor scroll to headings
-- Light/dark theme that follows the OS, with manual override; FOUC-free startup
-- `.md` / `.markdown` file type association; window state persisted across sessions
-- One-click **Copy** button on every fenced code block
-- Last-opened file is restored automatically on the next launch
+- Read GitHub-flavored Markdown: tables, task lists, strikethrough, footnotes,
+  links and sanitized inline HTML.
+- Render Mermaid diagrams locally as SVG; invalid diagrams retain readable
+  source/error feedback rather than breaking the document.
+- Read Shiki-highlighted code with both light/dark palettes, horizontal scrolling
+  and a **Copy** button on highlighted blocks.
+- Show relative local images from the document's folder with loading/broken-image
+  states; production CSP excludes remote image/font origins.
+- Open files through the native picker, drag-and-drop, native association or
+  validated `markdownviewer:///absolute/path` deep links (confirmed before
+  opening); additional CLI instances forward a supported path to the running app.
+- Open folders through the native picker (Cmd/Ctrl+Shift+O), directory drop,
+  or File → Open Recent; close one with Cmd/Ctrl+Shift+W.
+- Navigate a collapsible, virtualized explorer with hidden files, internal
+  symlinks, recursive name search, and independently scrolling rows.
+- View/edit UTF-8 `.txt` and extensionless text literally; unsupported files stay visible.
+- Opt into Markdown split editing or full-width plain-text editing; Save/Save As
+  explicitly, with dirty-state guards.
+- Use Back/Forward, relative Markdown links, TOC, Find, and light/dark themes.
+- Follow heading anchors, inspect external-link URL tooltips, and launch HTTP(S)
+  links in the system browser rather than navigating the app shell.
+- Reload clean documents after native file-change events with 300 ms debouncing
+  and reading-position preservation; external changes do not replace dirty text,
+  and Save asks before overwriting them. Unsaved edits survive a crash or forced
+  quit and are offered back at the next launch.
+- Use an H1–H6 scroll-spy TOC and case-insensitive Find with match counts/navigation.
+- Follow OS appearance or pin Light/Dark; a hashed pre-paint bootstrap minimizes
+  theme flash.
+- Resume the last document and explorer root/expansion/selection; retain recent
+  files/folders and window bounds. File → Open Recent lists up to ten files and
+  five folders.
+- Return to where you were reading in each of the last 100 documents, across
+  navigation and restarts.
+- Clear recents, reset preferences, forget granted locations or reset all app
+  data from **Maintenance** (app menu on macOS, File menu elsewhere).
 
-See [docs/product-summary.md](docs/product-summary.md) for full feature details.
+Use **Cmd** on macOS and **Ctrl** on Windows. The
+[product guide](docs/product-overview.md) includes detailed workflows, benefits,
+limits and the [shortcut reference](docs/product-overview.md#keyboard-shortcuts).
 
-## Documentation vs. Implementation
+One active document and one independent explorer root; no autosave, cloud sync,
+remote document fetching, or telemetry. The app is not a filesystem sandbox.
+See [features and limits](docs/product-overview.md) and [security](#security).
 
-The feature set described in [docs/product-summary.md](docs/product-summary.md) is the implemented baseline. Open work, accepted follow-up ideas, and design questions are tracked separately in [docs/unimplemented.md](docs/unimplemented.md) so product messaging and backlog planning do not blur together.
+## Documentation vs. implementation
+
+The product overview describes the implemented baseline. The architecture guide
+preserves accepted design rationale and states implementation status explicitly.
+The backlog retains future feature specifications and open decisions; a proposed
+bundle, shortcut or package is not a shipped feature merely because it appears
+in those documents.
+
+```mermaid
+flowchart LR
+    Open["File or folder"] --> Rust["Rust validates local access"]
+    Rust --> View["Markdown or literal text"]
+    View --> Read["Read, search and navigate"]
+    Read --> Edit["Optional edit"]
+    Edit --> Save["Explicit save to disk"]
+```
 
 ## Prerequisites
 
-| Tool | Min version | Install |
-|------|-------------|---------|
-| Rust + Cargo | 1.77 | https://rustup.rs |
-| Node.js | 22.13 | https://nodejs.org |
-| pnpm | 11.1.2 (pinned via `packageManager`; needs Node ≥ 22.13) | `corepack enable` or `npm install -g pnpm` |
-| Python | 3.8 | https://python.org (for `setup.py` only) |
+Target desktops are **macOS and Windows**. Do not infer a supported minimum OS or
+resource benchmark from framework defaults; validate the release on its target
+OS/WebView. Installed users do not need Node.js, Python, or a Rust toolchain.
 
-**macOS**: Xcode Command Line Tools required (`xcode-select --install`).  
-**Windows**: WebView2 Runtime and Microsoft C++ Build Tools required (see [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)).
+For contributors:
 
-## Quick Setup
+| Tool | Project version / source of truth | Install |
+|---|---|---|
+| Rust and Cargo | Rust 1.100.1, pinned by `app/rust-toolchain.toml`; Cargo must also run | [rustup](https://rustup.rs) (fetches the pinned toolchain) |
+| Node.js | 26.15.0 or newer; `.node-version` selects the project version | [nodejs.org](https://nodejs.org) or a version manager such as NVS |
+| pnpm | Exactly 12.28.0 from `package.json` `packageManager` | `npm install -g pnpm@12.28.0`, or Corepack where installed (Node 25+ no longer bundles it) |
+| Python | 3.8+ for setup and setup tests; no third-party Python packages | [python.org](https://python.org) |
+
+macOS needs Xcode Command Line Tools (`xcode-select --install`). Windows needs
+MSVC C++ Build Tools, a Windows SDK and WebView2; setup reports these requirements
+but does not certify their installation. See the
+[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+
+## Setup
+
+Run commands from the repository root. Select the installed Node runtime first;
+for NVS:
 
 ```bash
+nvs use 26.15.0
+python3 setup.py --check
 python3 setup.py
 ```
 
-The script checks Rust, Node.js, pnpm, and platform prerequisites, installs what it can safely install, runs `pnpm install`, pre-fetches Rust crates from `app/`, and builds the frontend once so standalone Cargo tooling can resolve `dist/`.
+On Windows, use `python` instead of `python3` if appropriate.
 
-## Manual Setup
+Setup reads runtime/package-manager pins, validates tools/platform requirements,
+runs `pnpm install --frozen-lockfile`, fetches locked Rust dependencies from
+`app/`, and builds fresh assets into `dist/`. It does **not** silently skip the
+build because old output exists. Dependency downloads can require network access.
+
+Missing user-level tools are not installed unless explicitly requested:
 
 ```bash
-# 1. Install JavaScript dependencies
-pnpm install
-
-# 2. Pre-fetch Rust crates (optional — cargo will do this on first build anyway)
-cd app && cargo fetch && cd ..
+python3 setup.py --install-tools
 ```
 
-## Development
+That option can install Rust via rustup or pinned pnpm through Corepack/npm and
+therefore can change user-level tooling. Node and native platform prerequisites
+must be installed/selected separately. `--check` does not install dependencies.
+Rustup may download a missing pinned toolchain when a Rust check invokes it.
+
+### Manual preparation
+
+```bash
+pnpm install --frozen-lockfile
+cargo fetch --locked --manifest-path app/Cargo.toml
+pnpm build
+```
+
+Frontend assets must exist before standalone Cargo commands embed the application
+context. Do not run `pnpm build` concurrently with a native build: Vite replaces
+`dist/` while Tauri reads it.
+
+## Develop
 
 ```bash
 pnpm dev
 ```
 
-This starts Vite (frontend dev server on `localhost:1420`) and launches the Tauri app pointing at it. Hot-reload is active for the frontend; Rust changes trigger a full recompile.
+Tauri starts Vite on port 1420 and opens the native application. Frontend edits
+hot-reload; Rust changes rebuild the app.
 
-To run the frontend in isolation (no Tauri/Rust):
+To also expose the Vite frontend to other devices on a trusted local network:
 
 ```bash
-pnpm dev:frontend
+pnpm dev:host
 ```
 
-## Testing
+This uses `app/tauri.host.conf.json` to pass `--host 0.0.0.0` to Vite, not
+Tauri. Open `http://<your-computer-IP>:1420` from another device; firewall
+settings may need to allow access. The desktop app still connects to localhost.
+Use ordinary `pnpm dev` to keep the server local-only. Network browser access
+does not provide native filesystem/dialog features. Anyone who can reach the
+port can read the project's source files through the dev server (Vite still
+refuses files outside the repository, `.git` and `.env*`), so do not use it on
+shared or public Wi-Fi.
 
-The repo has two independent test suites: TypeScript (Vitest + happy-dom) for the UI layer and Rust (`cargo test`) for the Tauri backend.
+`pnpm dev:frontend` starts only the browser frontend. Filesystem/native workflows
+need Tauri and will not work in an ordinary browser without the test stubs.
+
+## Verify
 
 ```bash
-# TypeScript: all unit tests (renderer pipeline, link/drag handlers,
-# storage, theme, recent files, TOC, path-traversal guard)
+python3 -m unittest discover -s tests -v
+pnpm exec tsc --noEmit
 pnpm test
-
-# TypeScript: watch mode
-pnpm test:watch
-
-# Rust: protocol handler, command validators, deep-link parsing
-cd app && cargo test
+pnpm build
+cargo fmt --manifest-path app/Cargo.toml --check
+cargo test --locked --manifest-path app/Cargo.toml
+cargo clippy --locked --manifest-path app/Cargo.toml --all-targets -- -D warnings
+cargo build --locked --manifest-path app/Cargo.toml
+git diff --check
 ```
 
-There is no CI pipeline; run the checks locally before pushing. The full gate is the TypeScript type-check, Vitest, and a production build, plus `cargo clippy` (treat warnings as errors) and `cargo test`:
+Run sequentially in that order. Tests use temporary filesystem fixtures and
+stubbed Tauri APIs; setup tests mock installers and never install tools.
+Rust uses default `rustfmt` style (`cargo fmt` fixes what the check reports) on
+edition 2024; TypeScript style is enforced by the strict compiler settings in
+`tsconfig.json`. No Markdown lint/autofix feature or lint-rule toolchain is
+installed. [AGENTS.md](AGENTS.md#coding-conventions) lists the coding conventions.
 
-```bash
-pnpm exec tsc --noEmit && pnpm test && pnpm build
-cd app && cargo clippy --all-targets -- -D warnings && cargo test
-```
+For frontend iteration, `pnpm test:watch` runs the existing watch-mode suite.
+Vitest uses stubbed Tauri APIs, happy-dom by default, Node for the DOM-free
+pipeline, and jsdom where DOMPurify/SVG/diagram tests need browser-style parsing.
+Rust fixtures live alongside source; Python setup tests use standard
+`unittest`. No actual installer runs inside setup tests.
 
-Test layout:
-- TypeScript tests live in [ui/__tests__/](ui/__tests__/) (one `*.test.ts` per source file). Tauri APIs (`@tauri-apps/api/core`, `event`, `plugin-dialog`) are stubbed via aliases in [vitest.config.ts](vitest.config.ts) so tests never need a running Tauri runtime. Node 25's incomplete built-in `localStorage` is replaced with a spec-compliant in-memory `Storage` by [ui/__tests__/setup.ts](ui/__tests__/setup.ts). Most tests run under happy-dom; `purify.test.ts` is pinned to `jsdom` (via a `@vitest-environment jsdom` docblock) because happy-dom does not faithfully implement the DOM parsing/serialization APIs DOMPurify relies on.
-- Rust tests live alongside source as `#[cfg(test)] mod tests` blocks in [app/src/protocol.rs](app/src/protocol.rs), the command modules under [app/src/commands/](app/src/commands/) (`file.rs`, `menu.rs`), and [app/src/main.rs](app/src/main.rs). `tempfile` is used as a dev-dependency for filesystem fixtures.
+The [architecture testing strategy](docs/architecture.md#testing-strategy) maps
+scenarios to suites; the [release checklist](docs/release-checklist.md) lists
+packaging, upgrade notes and native/manual checks. Unit tests are not proof of dialog, scrolling, screen-reader,
+installer, or cross-platform watcher correctness. The gate runs locally on each
+OS; there is no CI server.
 
-## Building
+## Build a native package
 
 ```bash
 pnpm bundle
 ```
 
-Produces a platform-native installer in `app/target/release/bundle/`:
+Tauri builds frontend/native assets and host-platform bundle targets into
+`app/target/release/bundle/`. macOS packaging uses `.app`/`.dmg`; Windows targets
+include NSIS `.exe` and `.msi`. Packaging/signing prerequisites are platform-specific;
+a debug build is not an installer/signing validation. Linux packaging is not
+validated by this repository's setup.
 
-| Platform | Output |
-|----------|--------|
-| macOS | `.app` + `.dmg` |
-| Windows | `.exe` (NSIS installer) + `.msi` |
+`app/icons/icon.svg` is the icon source. `app/build.rs` regenerates PNG/ICO/ICNS
+outputs when missing or older than the SVG or generator. The committed artwork
+uses paths for identical rendering across machines. Font loading is not enabled;
+convert any new SVG text to paths before committing.
+Cargo watches the icon directory, so deleting generated icons also triggers
+regeneration on the next build, including with an existing build cache.
+No manual icon-generation step or global icon package is required.
 
 ## Architecture
 
-All major technology decisions and their full rationale are in [`docs/architecture.md`](docs/architecture.md). Key choices:
+The [full architecture guide](docs/architecture.md) retains component workflows,
+architectural decision records, rejected alternatives and consequences:
 
-- **Tauri v2** over Electron — smaller binary, no bundled Chromium, native WebView; 3× lower RAM ([Framework: Tauri v2](docs/architecture.md#framework-tauri-v2))
-- **remark/unified** over markdown-it — structural `~`/`~~` delimiter disambiguation; AST source positions ([Markdown Parser](docs/architecture.md#markdown-parser-remarkunified))
-- **Shiki** for syntax highlighting — VS Code token accuracy; dual-theme via CSS variables; no FOUC ([Syntax Highlighter](docs/architecture.md#syntax-highlighter-shiki))
-- **Mermaid.js** for diagrams — runs entirely in the WebView, no server needed ([Diagram Renderer](docs/architecture.md#diagram-renderer-mermaidjs))
-- **`markdownviewer://` custom protocol** — serves renderer-approved local images without exposing `file://` ([Security Model](docs/architecture.md#security-model))
-
-## Documentation
-
-| File | Theme | Contents |
+| Choice | Why it fits this product | Detail |
 |---|---|---|
-| [docs/product-summary.md](docs/product-summary.md) | **Product** | Value proposition, shipped workflows, user benefits, concise technical context |
-| [docs/architecture.md](docs/architecture.md) | **Technical** | System design, current runtime surface, technology decisions, security model, IPC reference |
-| [docs/unimplemented.md](docs/unimplemented.md) | **Backlog** | Known gaps, implementation sketches, future feature ideas, open design questions |
+| Tauri v2 | Reuse Rust and the OS WebView instead of bundling another browser/Node backend | [Framework rationale](docs/architecture.md#framework-tauri-v2) |
+| remark/unified | Structural Markdown/HTML transforms and source positions for future syntax/writes | [Parser rationale](docs/architecture.md#markdown-parser-remarkunified) |
+| Shiki | Local TextMate grammars and dual-theme code output | [Highlighting rationale](docs/architecture.md#syntax-highlighter-shiki) |
+| Mermaid | Local asynchronous SVG, with separate sanitization and error/source fallback | [Diagram rationale](docs/architecture.md#diagram-renderer-mermaidjs) |
+| Independent explorer/document | Browse a different root without losing the open file or edits | [Folder architecture](docs/architecture.md#folder-browsing-and-plain-text-documents) |
+| Typed Rust writes | Narrow validation/error contracts instead of broad frontend fs grants | [Write design](docs/architecture.md#file-write-ipc-design) |
+| Access grants | Paths from the webview are honored only if a native flow (picker, drop, OS open, confirmation) approved them | [Access grants](docs/architecture.md#access-grants) |
 
-## Security Posture
+These are design trade-offs, not measured claims of a particular RAM/startup
+advantage or guarantees that every plugin/diagram dialect composes automatically.
 
-Markdown Viewer is safe to use with untrusted Markdown files as a local viewer: markdown content is sanitized before DOM insertion, Mermaid SVG output gets a second sanitizer, file paths are canonicalized in Rust, and the frontend has no direct filesystem or shell plugin permissions. The CSP allows only self-hosted scripts plus the exact hashed theme bootstrap (and `'wasm-unsafe-eval'`, needed solely to compile Shiki's WebAssembly highlighter — JavaScript `eval` stays blocked), blocks remote image/font beacons, and permits local images only through the custom protocol.
+## Project map
 
-## LocalStorage Keys
+| Location | Role |
+|---|---|
+| `ui/` | Document lifecycle, explorer, editor, rendering, events, styles and frontend tests |
+| `app/src/` | Tauri startup, navigation guard, native commands, access grants, filesystem policy and image protocol |
+| `app/tauri.conf.json`, `app/capabilities/` | Build/bundle configuration, CSP and plugin permissions |
+| `index.html` | Application containers and startup theme bootstrap |
+| `setup.py`, `tests/` | Repeatable preparation and setup regressions |
+| `docs/` | Product, architecture (including testing strategy), release checklist and backlog guides |
+| `AGENTS.md`, `CLAUDE.md` | Standing instructions for AI coding assistants; `CLAUDE.md` imports `AGENTS.md` |
 
-All persisted state goes through `ui/settings.ts`, a typed façade that validates
-every read and is the single place these keys are named:
+| Guide | Audience |
+|---|---|
+| [Product overview](docs/product-overview.md) | Users and evaluators: benefits, workflows, scope and limits |
+| [Architecture](docs/architecture.md) | Engineers: modules, Mermaid workflows, design trade-offs, IPC, safeguards and testing strategy |
+| [Release checklist](docs/release-checklist.md) | Release owners: automated gate, packaging, upgrade notes, security and native acceptance checks |
+| [Backlog](docs/backlog.md) | Contributors: verified gaps, deferred ideas and open product decisions |
 
-- `theme` — theme preference (`system` / `light` / `dark`)
-- `recent` — JSON array of recently opened file paths (max 10)
-- `toc` — Table of Contents visibility (`open` / `closed`)
-- `lastFilePath` — the file to restore automatically on the next launch
-- `lastOpenFilePath` — the last successfully opened path, used as the Open File… dialog's starting directory
-- `bundles` — JSON array of enabled markdown plugin-bundle ids (see [architecture.md → Plugin Bundle Architecture](docs/architecture.md#plugin-bundle-architecture)); absent means the built-in default set
+## Security
 
-On macOS, these values are persisted by WKWebView under:
+Local-first is a product property, not an absolute security guarantee. Rust
+validates document paths/content; the frontend sanitizes HTML and SVG, uses
+literal text for plain documents, and exposes no broad fs/shell plugin API.
+Production CSP restricts network/resource loading and executable content.
+Explorer symlinks must remain inside the selected root and cannot form ancestor
+cycles. Review [the security model](docs/architecture.md#security-model) before
+changing these boundaries.
 
-- Dev (`pnpm dev`): `~/Library/WebKit/markdownviewer/WebsiteData/LocalStorage`
-- Bundled release app (`pnpm bundle` output): `~/Library/WebKit/com.markdownviewer/WebsiteData/LocalStorage`
+- **Access grants.** Rust reads, writes, watches or lists a path only if a native
+  flow approved it: a picker, a drop, an OS open, a forwarded CLI path, or an
+  "Open File?/Open Folder?" confirmation. Approved paths persist in
+  `access-grants.json` in the app data directory. Recent entries and restored
+  sessions from before this release ask once. **Maintenance → Forget Granted
+  Locations…** clears them, except the open document and folder.
+- **Images.** The image protocol serves only image files inside the folder of
+  the document currently on screen and refuses document/frame loads.
+- **Deep links.** `markdownviewer:///…` paths are percent-decoded once and
+  confirmed before opening.
+- **Navigation guard.** The main window can only show the bundled app; other
+  navigations are cancelled natively.
 
-## Lock Files
+Recent paths, reading positions, preferences and access grants persist locally
+without encryption; clearing recents does not revoke grants. Unsaved edits are
+kept in a plain-text recovery journal until they are saved or discarded.
+External links deliberately open the system browser.
+Adversarial rendering complexity and concurrent filesystem mutation need separate
+hardening from byte limits and canonicalization.
 
-Both lock files are committed and should stay committed:
+## LocalStorage keys
 
-| File | Purpose |
-|------|---------|
-| `pnpm-lock.yaml` | Pins exact JS dependency versions |
-| `app/Cargo.lock` | Pins exact Rust crate versions |
+`ui/settings.ts` is the typed registry over best-effort storage. It validates
+settings before use and lets a future storage migration stay behind one façade.
+The pre-paint theme script intentionally reads its stable key directly.
 
-Never delete these before a build. Run `pnpm install` (not `pnpm install --frozen-lockfile`) and `cargo update` deliberately when you want to upgrade dependencies.
+| Key | Purpose |
+|---|---|
+| `theme` | `system` / `light` / `dark` preference |
+| `toc` | Saved TOC `open` / `closed` preference |
+| `recent` | Up to ten recent-file paths, newest first; File → Open Recent shows all of them, including the open document |
+| `lastFilePath` | Last document to attempt restoring |
+| `lastOpenFilePath` | Last successful document location used to initialize pickers |
+| `bundles` | Canonically ordered enabled extension IDs; current syntax slots are empty |
+| `recentFolders` | Up to five deduplicated recent roots, shown the same way |
+| `explorerSession` | Per-folder explorer state (expanded paths, selected file, focused tab stop, scroll) for the recent folders; restored when a folder is reopened |
+| `documentPositions` | Reading position of the last 100 documents: scroll ratio, plus the heading at the top of the preview or the editor's first visible line and cursor |
+
+Navigation history is not persisted. Unsaved edits go to the recovery journal
+in the app data directory, not localStorage.
+
+**Maintenance** works on these keys and the access grants:
+
+| Item | Clears | Keeps |
+|---|---|---|
+| Clear Recent Items | `recent`, `recentFolders`, `documentPositions`, `explorerSession` | Everything else; no confirmation |
+| Reset Preferences… | `theme`, `toc`, `bundles` (defaults apply immediately) | Documents, recents, grants |
+| Forget Granted Locations… | `access-grants.json` entries | The open document and folder; locations declined this session |
+| Reset All App Data… | Closes the document and folder, then every key above, all grants and the recovery journal | Window size/position, files on disk |
+
+### App data and preferences on macOS
+
+| Data | Development (`pnpm dev`) | Production app |
+|---|---|---|
+| WebKit website data, including localStorage | Typically `~/Library/WebKit/markdownviewer/` | Typically `~/Library/WebKit/com.markdownviewer/` |
+| WebKit caches | Typically `~/Library/Caches/markdownviewer/` | Typically `~/Library/Caches/com.markdownviewer/` |
+| Native window bounds/state | `~/Library/Application Support/com.markdownviewer/.window-state.json` | Same path as development |
+| Approved document/folder paths | `~/Library/Application Support/com.markdownviewer/access-grants.json` | Same path as development |
+| Unsaved edits (recovery journal) | `~/Library/Application Support/com.markdownviewer/unsaved-edits` | Same path as development |
+| macOS-managed preferences | Depends on process identity | May appear at `~/Library/Preferences/com.markdownviewer.plist` |
+
+WebKit manages the exact website-data layout. localStorage may be under
+`WebsiteData/LocalStorage/` or
+`WebsiteData/Default/<hashed directories>/LocalStorage/localstorage.sqlite3`
+within the WebKit directory; SQLite may also create `-wal` and `-shm` sidecars.
+Locations vary with WebView/app identifiers and OS behavior. These are
+troubleshooting hints, not a stable storage API.
+
+Development and production currently use the same configured identifier,
+`com.markdownviewer`, so native window state and access grants are **shared**,
+not isolated development data. The window-state plugin writes window bounds;
+the app writes `access-grants.json` when it remembers approved paths, and
+`unsaved-edits` while a document has unsaved edits. Files and
+directories may not exist until the corresponding feature has been used.
+The preferences plist is OS-managed, not the app's localStorage/settings store.
+
+Rebuilding or deleting generated icons/build outputs does not reset this data.
+Removing the installed app bundle generally leaves user-library data behind.
+Use **File → Close File** to clear the last document restored at startup without
+clearing other preferences. Clearing recent lists does not revoke access grants;
+use **Maintenance** (table above) instead of deleting files. Do not delete an
+entire WebKit or Application Support directory to reset this app; those parent
+directories also contain other applications' data.
+
+## Dependency maintenance
+
+Commit `pnpm-lock.yaml` and `app/Cargo.lock`; use frozen/locked commands for normal
+preparation and checks. Update manifests and locks deliberately for upgrades,
+then verify the full suite. Do not remove direct dependencies merely because
+another package currently brings them transitively. Runtime UI libraries remain
+runtime dependencies; compilers, bundlers, test DOMs/types and CLI stay development
+dependencies; Rust build/test crates use their dedicated sections.
+
+All current direct dependencies have runtime/build/test uses. Installed caches
+may contain older versions not present in the active lock graph; cache cleanup is
+not a source dependency removal and should not delete shared tooling.
+
+| Lock file | Purpose |
+|---|---|
+| `pnpm-lock.yaml` | Exact package-manager/application dependency resolutions |
+| `app/Cargo.lock` | Exact Rust crate resolutions, including platform/optional graph entries |
+
+Never delete locks to make a build succeed. Deliberate upgrades use the relevant
+package manager to update manifests/locks, followed by the full checks.
+`cargo update` is an upgrade action, not part of routine locked setup.
+
+## Contributing
+
+1. Describe the user outcome, error cases and cancellation behavior first.
+2. Inspect existing helpers before adding a dependency; declare every direct
+   import as a direct dependency.
+3. Route any new command that takes a path through `AccessState` or a folder
+   session; grant access only from native flows.
+4. Follow the [coding conventions](AGENTS.md#coding-conventions), add focused
+   regression tests and run the [Verify](#verify) commands in order.
+5. Update the [product overview](docs/product-overview.md),
+   [architecture](docs/architecture.md) and [backlog](docs/backlog.md) only
+   after the behavior ships; add manual checks to the
+   [release checklist](docs/release-checklist.md).
+6. Avoid illustrative pseudocode in docs that reads like a finished secure
+   filesystem implementation.

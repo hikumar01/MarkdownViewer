@@ -1,27 +1,24 @@
 import { invoke } from '@tauri-apps/api/core'
-import { getRecentFiles, setRecentFiles, clearRecentFiles } from '../settings'
+import {
+  getRecentFiles, clearRecentFiles, getRecentFolders, clearRecentFolders,
+  clearDocumentPositions, clearExplorerSessions,
+} from '../settings'
 
-const MAX_STORED = 50
-const MAX_DISPLAYED = 15
-
-export function getRecent(): string[] {
-  return getRecentFiles()
-}
-
-export function addToRecent(path: string): void {
-  const list = [path, ...getRecent().filter(p => p !== path)].slice(0, MAX_STORED)
-  setRecentFiles(list)
-}
-
-export function removeFromRecent(path: string): void {
-  setRecentFiles(getRecent().filter(p => p !== path))
-}
-
-export function clearRecent(): void {
+// Clear Recent Items: recent files and folders, plus the reading positions and
+// explorer state saved for them, since those also record what was opened.
+export function clearRecentItems(): void {
   clearRecentFiles()
+  clearRecentFolders()
+  clearDocumentPositions()
+  clearExplorerSessions()
 }
 
-export function syncRecentMenu(current: string | null): Promise<void> {
-  const paths = getRecent().slice(0, MAX_DISPLAYED)
-  return invoke('sync_recent_menu', { paths, current }).catch(console.error) as Promise<void>
+// Rebuilds File → Open Recent from the stored lists, newest first. What is
+// open now is listed too: it was recorded the moment it opened.
+export async function syncRecentMenu(): Promise<void> {
+  try {
+    await invoke('sync_recent_menu', { files: getRecentFiles(), folders: getRecentFolders() })
+  } catch (err) {
+    console.error(err)
+  }
 }

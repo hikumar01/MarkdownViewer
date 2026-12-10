@@ -1,9 +1,25 @@
+// @vitest-environment node
+
 import { describe, it, expect } from 'vitest'
 import { renderMarkdown } from '../renderer/pipeline'
 
 const BASE = '/docs'
 
 describe('renderMarkdown', () => {
+  it('loads Shiki on WebViews without Response.bytes', async () => {
+    const original = Object.getOwnPropertyDescriptor(Response.prototype, 'bytes')!
+    Reflect.deleteProperty(Response.prototype, 'bytes')
+    try {
+      const html = await renderMarkdown('```js\nconst value = 1\n```', BASE)
+      expect(html).toContain('shiki')
+      const response = new Response('text')
+      expect(await response.bytes()).toEqual(new TextEncoder().encode('text'))
+      await expect(response.bytes()).rejects.toThrow()
+    } finally {
+      Object.defineProperty(Response.prototype, 'bytes', original)
+    }
+  })
+
   it('renders basic markdown to HTML', async () => {
     const html = await renderMarkdown('# Title\n\nHello **world**.', BASE)
     expect(html).toContain('<h1')
@@ -54,12 +70,12 @@ describe('renderMarkdown', () => {
 
   it('rewrites local image src to markdownviewer:// URL', async () => {
     const html = await renderMarkdown('![alt](image.png)', BASE)
-    expect(html).toContain('src="markdownviewer:///docs/image.png"')
+    expect(html).toContain('src="markdownviewer://localhost/docs/image.png"')
   })
 
   it('rewrites nested local image paths', async () => {
     const html = await renderMarkdown('![alt](sub/img.png)', BASE)
-    expect(html).toContain('src="markdownviewer:///docs/sub/img.png"')
+    expect(html).toContain('src="markdownviewer://localhost/docs/sub/img.png"')
   })
 
   it('drops src for images that escape the base directory', async () => {
@@ -133,6 +149,6 @@ describe('renderMarkdown', () => {
 
   it('keeps user-authored inline HTML images and rewrites their src', async () => {
     const html = await renderMarkdown('<img src="local.png" alt="x">', BASE)
-    expect(html).toContain('src="markdownviewer:///docs/local.png"')
+    expect(html).toContain('src="markdownviewer://localhost/docs/local.png"')
   })
 })

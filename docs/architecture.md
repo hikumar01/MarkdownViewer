@@ -1,1167 +1,1665 @@
 # Markdown Viewer — Technical Architecture
 
-For mid-level engineers contributing to or evaluating the codebase. Covers the system design, all major technology choices and their rationale, security model, and implementation details.
+An onboarding guide to the implemented system. Product behavior is described in
+[product-overview.md](product-overview.md); proposals belong in
+[backlog.md](backlog.md), not in the runtime contract below.
 
----
+This guide retains the project's architectural decision history as well as its
+current implementation. **Accepted** describes a design choice, not proof that
+every proposed feature under that choice has shipped. Historical decisions are
+updated explicitly when the product evolves; implementation status is stated
+separately.
 
 ## Contents
 
-1. [System Overview](#system-overview)
-2. [Source Layout](#source-layout)
-3. [Key Architectural Decisions — Quick Reference](#key-architectural-decisions--quick-reference)
-4. [Runtime Surface and Capabilities](#runtime-surface-and-capabilities)
-5. [Technology Decisions](#technology-decisions)
-   - [Framework: Tauri v2](#framework-tauri-v2)
-   - [Markdown Parser: remark/unified](#markdown-parser-remarkunified)
-   - [Syntax Highlighter: Shiki](#syntax-highlighter-shiki)
-   - [Diagram Renderer: Mermaid.js](#diagram-renderer-mermaidjs)
-   - [Plugin Bundle Architecture](#plugin-bundle-architecture)
-   - [Product Scope (v1)](#product-scope-v1)
-   - [Cross-platform Strategy](#cross-platform-strategy)
-   - [File-write IPC Design](#file-write-ipc-design)
-   - [Editor and Split View](#editor-and-split-view)
-   - [Class-based UI Toggle Pattern](#class-based-ui-toggle-pattern)
-   - [Async Menu Commands](#async-menu-commands)
-6. [Rendering Pipeline](#rendering-pipeline)
-7. [Mermaid Rendering](#mermaid-rendering)
-8. [Security Model](#security-model)
-9. [IPC Command Reference](#ipc-command-reference)
-10. [File Watching](#file-watching)
-11. [Theme System](#theme-system)
-12. [Navigation History](#navigation-history)
-13. [Table of Contents System](#table-of-contents-system)
-14. [In-document Search](#in-document-search)
-15. [Recent Files](#recent-files)
+- [System overview](#system-overview) and [source layout](#source-layout)
+- [Key architectural decisions — quick reference](#key-architectural-decisions--quick-reference)
+- [Document lifecycle](#document-lifecycle)
+- [Folder browsing and plain-text documents](#folder-browsing-and-plain-text-documents)
+- [Rendering pipeline](#rendering-pipeline) and [Mermaid rendering](#mermaid-rendering)
+- [Technology decisions](#technology-decisions)
+- [Runtime surface and capabilities](#runtime-surface-and-capabilities)
+- [IPC command reference](#ipc-command-reference)
+- [Security model](#security-model), including [access grants](#access-grants)
+- [State and filesystem watching](#state-and-filesystem-watching)
+- [Theme system](#theme-system), [navigation history](#navigation-history),
+  [TOC](#table-of-contents-system), [search](#in-document-search), [Open Recent](#open-recent),
+  [reading positions](#reading-positions) and [Maintenance](#maintenance)
+- [Build, packaging, and extension workflow](#build-packaging-and-extension-workflow)
+- [Testing strategy](#testing-strategy)
 
----
+## Start here
 
-## System Overview
+1. Follow [README setup](../README.md#setup) and run the checks.
+2. Read the system diagram and module map.
+3. Trace document opening in `ui/main.ts` and `commands/document.rs`.
+4. Read the security model before changing rendering, paths, or IPC.
+5. Add a regression test for behavior changed; see [Testing strategy](#testing-strategy).
 
-Markdown Viewer is a native desktop app built on Tauri v2: a **Rust backend** that handles all I/O and security, and a **TypeScript/HTML/CSS frontend** running in the OS-native WebView (WKWebView on macOS, WebView2 on Windows). The two halves communicate exclusively via typed Tauri IPC commands — the frontend has no direct filesystem access.
+## System overview
 
 ```mermaid
 flowchart TB
-    subgraph APP[" "]
-        direction LR
-        subgraph FE["Frontend · TypeScript"]
-            direction TB
-            main["main.ts — bootstrap · history · events"]
-            renderer["renderer/ — unified pipeline · Mermaid · Shiki"]
-            editor["editor/ — CodeMirror split-view editor"]
-            ev["events/ — theme · links · drag-drop · toc · search · recent"]
-            css["styles/app.css — tokens · layouts · states"]
-        end
-        subgraph BE["Rust Backend · Tauri v2"]
-            direction TB
-            mainrs["main.rs — app setup · menus · routing"]
-            cmds["commands/ — file · menu · system handlers"]
-            proto["protocol.rs — markdownviewer:// serving"]
-        end
-        FE <-->|"Tauri IPC — invoke / emit — capability-gated"| BE
+    subgraph WebView["OS WebView: TypeScript, HTML, CSS"]
+        Main["main.ts: document lifecycle"]
+        Explorer["explorer.ts: independent folder session"]
+        Virtual["virtualTree.ts: mounted viewport rows"]
+        Editor["editor/editor.ts: CodeMirror"]
+        View["preview.ts and document.ts"]
+        Events["events: navigation, search, theme, TOC"]
+        Settings["settings.ts: validated local persistence"]
+        Worker["renderWorker.ts: unified and Shiki"]
+        Main --> Editor
+        Main --> View
+        Main --> Events
+        Main --> Settings
+        Main --> Explorer
+        Explorer --> Virtual
+        Explorer --> Settings
+        View --> Worker
     end
-
-    subgraph OS["Native Platform"]
-        direction LR
-        fs["Filesystem — read · write · watch"]
-        fw["File Watcher — FSEvents / ReadDirChanges"]
-        svc["OS Services — menus · URL scheme · open crate"]
+    subgraph Backend["Rust and Tauri"]
+        Shell["main.rs: plugins, menus, launch routing, navigation guard"]
+        Access["access.rs: access grants and native confirmation"]
+        Documents["commands/document.rs and recovery.rs: typed document I/O, unsaved-edit journal"]
+        Folders["commands/folder.rs: listings, search, root checks"]
+        Watch["commands/file.rs: active-document watcher"]
+        System["commands/system.rs and menu.rs"]
+        Images["protocol.rs: image-only custom protocol"]
     end
-
-    APP --> OS
+    Main <-->|"typed invoke and events"| Documents
+    Main <-->|"watch events"| Watch
+    Main <-->|"dialogs and menus"| System
+    Explorer <-->|"session-scoped invoke and events"| Folders
+    Shell --> Documents
+    Documents --> Access
+    Folders --> Access
+    Watch --> Access
+    System --> Access
+    Images --> Access
+    View --> Images
+    Backend --> OS["Local filesystem and native OS APIs"]
 ```
 
-**Key properties:**
+The packaged app has no Node.js backend. Vite compiles browser assets into
+`dist/`; Tauri embeds them and hosts them in WKWebView on macOS or WebView2 on
+Windows. Node.js/pnpm/Python are development tools.
 
-- The frontend has no direct filesystem access — all reads go through `read_file` / `watch_file` Tauri commands
-- Every path received from the frontend is re-validated in Rust before use (`canonical_markdown_path`)
-- The WebView's CSP prevents arbitrary script execution, remote fetches, and image/font beacons
-- The unified processor is frozen (one per enabled-bundle set, cached) — rendering is stateless and runs in a Web Worker off the UI thread, with a synchronous fallback
+## Source layout
 
----
-
-## Source Layout
-
-| Path | Contents |
+| Path | Responsibility |
 |---|---|
-| `ui/main.ts` | App bootstrap and event wiring — `loadFile`/`reloadCurrentFile` lifecycle, debounced auto-reload + scroll preservation. Delegates state to `appState.ts`, history to `history.ts`, and element access to `dom.ts` |
-| `ui/appState.ts` | `AppState` — single owner of the mutable session state (open file path, navigation-in-progress guard, `NavigationHistory` instance) |
-| `ui/history.ts` | `NavigationHistory` — the pure back/forward stack (push/back/forward/reset + `canBack`/`canForward`); no DOM or IPC dependencies, unit-tested in isolation |
-| `ui/dom.ts` | Cached top-level element refs (`getElements`) + class-based document/welcome toggle (`showDocument`/`showWelcomeView` via `#app.has-file`) and split-editor layout toggle (`setEditLayout` via `#app.edit-mode`) |
-| `ui/preview.ts` | `renderPreview(content, basePath)` — the shared render-into-`#content` path (unified → sanitize → Mermaid → copy buttons → TOC/search) with a stale-token guard; used by both file load and live editing |
-| `ui/editor/editor.ts` | `MarkdownEditor` — CodeMirror 6 wrapper (markdown language, light/dark via a `Compartment`); small text-in/text-out surface for the split editor |
-| `ui/settings.ts` | Typed façade over `localStorage` — the single source of truth for every persisted key (theme, TOC, recents, restore paths, enabled bundles) with validation + defaults |
-| `ui/debounce.ts` | Generic trailing-edge `debounce(fn, ms)` with a `cancel()` handle |
-| `ui/events/images.ts` | `attachImageHandlers` — wraps rendered `<img>`s for load/error styling and broken-image placeholders |
-| `ui/renderer/renderClient.ts` | Main-thread render entry point — dispatches to the worker and awaits the result; falls back to synchronous rendering when workers are unavailable |
-| `ui/renderer/renderWorker.ts` | Dedicated Web Worker that runs the unified pipeline off the UI thread |
-| `ui/renderer/pipeline.ts` | Bundle-aware unified processor builder + per-enabled-set frozen-processor cache, all rehype plugins |
-| `ui/renderer/bundles.ts` | Plugin-bundle registry (R1–R4 slots) + `collectBundlePlugins`; the toggle scaffolding |
-| `ui/renderer/resolvePath.ts` | Traversal-safe `resolveWithinBase` plus the shared `resolveImageSrc` (image `src`) and `resolveMdHref` (link target) derivatives |
-| `ui/renderer/mermaid.ts` | Mermaid init, render, theme re-render |
-| `ui/renderer/svgSanitize.ts` | Dependency-free sanitizer for Mermaid's `securityLevel:'loose'` SVG output (element/attribute/scheme stripping) |
-| `ui/renderer/sanitize.ts` | `sanitizeOptions` extending `rehypeSanitize` defaultSchema |
-| `ui/renderer/purify.ts` | `sanitizeHtml` — final DOMPurify pass; allow-lists the `markdownviewer://` image scheme |
-| `ui/renderer/codeBlocks.ts` | Copy-to-clipboard buttons attached to Shiki code blocks after each render |
-| `ui/events/theme.ts` | Theme detection + OS change listener; persistence delegated to `settings.ts` |
-| `ui/events/links.ts` | Click delegation — in-page anchor scroll, external open, MD navigation; default-prevents every content link so the shell can never be navigated away |
-| `ui/events/drag.ts` | Native drag-drop overlay and file-open handler |
-| `ui/events/toc.ts` | TOC panel — build from DOM headings, IntersectionObserver scroll-spy, class-based toggle; visibility persisted via `settings.ts` |
-| `ui/events/search.ts` | In-document search — mark.js integration, match navigation, overlay open/close |
-| `ui/events/recent.ts` | Recent files — MRU/dedup/trim domain logic + native submenu sync via `sync_recent_menu`; persistence delegated to `settings.ts` |
-| `ui/events/storage.ts` | Best-effort low-level `localStorage` wrapper; only `settings.ts` consumes it directly |
-| `ui/styles/app.css` | App chrome, image states, Mermaid states, drag overlay, TOC panel, search bar, link tooltip |
-| `app/src/main.rs` | Tauri app setup, menu construction, event routing |
-| `app/src/commands/` | `#[tauri::command]` handlers, split by domain: `file.rs` (read/watch + path validation), `menu.rs` (nav/doc/toc/theme/recent menu sync), `system.rs` (window title, external URLs, file dialog, cold-launch handoff); `mod.rs` re-exports the two helpers `main.rs` calls directly |
-| `app/src/protocol.rs` | `markdownviewer://` URI scheme — secure local file serving |
-| `app/build.rs` | Icon generation from `icons/icon.svg` at build time |
+| `index.html` | App shell, search/explorer/editor/view containers, hashed startup theme script |
+| `ui/main.ts` | Bootstrap, shared open/reload/edit/save lifecycle, dirty guards, history/menu coordination |
+| `ui/appState.ts` | Active path/kind, baseline source, dirty/edit state, history, reload suppression |
+| `ui/document.ts` | Document IPC types, access-decline detection and literal plain-text view |
+| `ui/explorer.ts` | Folder session, cached pages, expansions, name search, recent-folder recording and per-folder state restoration |
+| `ui/virtualTree.ts` | Fixed-height viewport rows, overscan, keyboard focus retention |
+| `ui/history.ts` | Pure Back/Forward stack |
+| `ui/settings.ts` | Typed persisted-key registry and input validation |
+| `ui/dom.ts`, `ui/debounce.ts` | Shared DOM/layout toggles and cancellable debounce |
+| `ui/errors.ts` | Last-resort logging and reporting of errors no local handler caught |
+| `ui/recovery.ts` | Recovery journal of unsaved edits: writes at most once a second, deletes in call order |
+| `ui/editor/editor.ts` | CodeMirror wrapper; configurable language/theme, text search |
+| `ui/preview.ts` | Shared rendered-preview lifecycle and stale-result guard |
+| `ui/renderer/` | Worker/client, unified pipeline, bundles, sanitizers, Mermaid, path resolution, code-copy helpers |
+| `ui/renderer/renderClient.ts`, `renderWorker.ts` | Correlated render requests, worker lifecycle, in-thread fallback |
+| `ui/renderer/pipeline.ts`, `bundles.ts` | Frozen processor cache and R1–R4 extension registry |
+| `ui/renderer/resolvePath.ts` | Shared lexical path normalization for relative images and Markdown links; `localImageUrl` builds protocol URLs |
+| `ui/renderer/sanitize.ts`, `purify.ts`, `svgSanitize.ts` | AST HTML policy, final HTML boundary, separate Mermaid SVG boundary |
+| `ui/renderer/mermaid.ts`, `codeBlocks.ts` | Diagram rendering/re-theming and code-copy DOM enhancement |
+| `ui/events/` | Search, TOC, theme, links, images, drag/drop, recent files, guarded storage |
+| `ui/events/storage.ts` | Best-effort low-level localStorage access, consumed through `settings.ts` |
+| `ui/styles/app.css` | Layout, responsive explorer, prose/editor/diagram states, themes |
+| `ui/__tests__/` | Vitest suites and Tauri stubs |
+| `app/src/main.rs` | Native app, state registration, command list, menus, launch/deep-link routing, navigation guard, native drag recording |
+| `app/src/access.rs` | Access grants: persisted document/folder grants, session scope, native confirmation, Save As target, drag paths |
+| `app/src/commands/document.rs` | Shared Markdown/text classification, authorized bounded reads, Save/Save As |
+| `app/src/commands/recovery.rs` | The unsaved-edits journal file in the app data directory |
+| `app/src/commands/folder.rs` | Root/session state, lazy listings, recursive search, symlink checks, drop classification |
+| `app/src/commands/file.rs` | Active-document watching for granted documents |
+| `app/src/commands/menu.rs` | Capability-sensitive native menus and the File → Open Recent submenu (files and folders) |
+| `app/src/commands/system.rs` | Native dialogs (which create grants), title, external URL validation, pending-open handoff, forgetting grants |
+| `app/src/protocol.rs` | Image-only `markdownviewer://localhost` handler scoped to the current document's directory |
+| `app/build.rs`, `app/icons/icon.svg` | Generate platform icons and invoke Tauri build support |
+| `app/tauri.conf.json`, `app/capabilities/` | Packaging, custom scheme, window, CSP, plugin permissions |
+| `setup.py`, `tests/test_setup.py` | Onboarding checks/preparation and mocked setup regressions |
+| `vite.config.ts`, `vitest.config.ts`, `tsconfig.json` | Frontend build, test environments/stubs, strict TypeScript |
 
----
+Generated directories (`dist/`, `node_modules/`, `app/target/`, `app/gen/`) are not
+source. PNG/ICO/ICNS icons are generated from the committed SVG.
 
-## Key Architectural Decisions — Quick Reference
+## Key architectural decisions — quick reference
 
-Full rationale for each decision is in the [Technology Decisions](#technology-decisions) section below.
-
-| Decision | Choice | Section |
+| Decision | Choice and invariant | Detailed rationale |
 |---|---|---|
-| App framework | **Tauri v2** — Rust backend + WebView frontend; 50–90 MB RAM; OS-native WebView | [Framework: Tauri v2](#framework-tauri-v2) |
-| Markdown parser | `remark` (unified ecosystem) — structural delimiter disambiguation; AST source positions | [Markdown Parser](#markdown-parser-remarkunified) |
-| Code highlighting | Shiki — VS Code token accuracy; dual-theme CSS variables; no FOUC | [Syntax Highlighter](#syntax-highlighter-shiki) |
-| Diagram engine | Mermaid v11+ — pure JS; async SVG; widest diagram type coverage | [Diagram Renderer](#diagram-renderer-mermaidjs) |
-| Plugin bundles | Grouped by syntactic domain (R1–R4) — not individual feature toggles | [Plugin Bundle Architecture](#plugin-bundle-architecture) |
-| Product scope | Single file, offline; view-first with an opt-in editor (supersedes viewer-only) | [Product Scope](#product-scope-v1) · [Editor and Split View](#editor-and-split-view) |
-| Cross-platform | Cross-platform baseline required; platform enhancements are additive | [Cross-platform Strategy](#cross-platform-strategy) |
-| File-write IPC | Typed Rust commands per operation; frontend owns reload suppression | [File-write IPC Design](#file-write-ipc-design) |
-| Local file protocol | Custom `markdownviewer://` URI scheme via `register_uri_scheme_protocol()` | [Security Model](#security-model) |
-| File watching | `notify` crate — FSEvents (macOS) + ReadDirectoryChangesW (Windows) | [File Watching](#file-watching) |
-| Window state | `tauri-plugin-window-state` — auto save/restore bounds | [IPC Command Reference](#ipc-command-reference) |
-| UI toggle pattern | Class-based show/hide — not `hidden` attribute; WKWebView author stylesheet overrides UA rules | [Class-based UI Toggle Pattern](#class-based-ui-toggle-pattern) |
-| Async menu commands | Commands that call multiple menu APIs must be `async`; sync commands on main thread deadlock | [Async Menu Commands](#async-menu-commands) |
+| Desktop framework | Rust + OS WebView; no packaged Node backend | [Tauri v2](#framework-tauri-v2) |
+| Markdown parsing | One extensible AST pipeline, not HTML-string rewriting | [remark/unified](#markdown-parser-remarkunified) |
+| Code highlighting | Local TextMate grammars, dual-theme output | [Shiki](#syntax-highlighter-shiki) |
+| Diagrams | Local asynchronous SVG rendering with its own sanitizer | [Mermaid.js](#diagram-renderer-mermaidjs) |
+| Syntax organization | Domain bundles; current plugin lists are empty | [Plugin bundles](#plugin-bundle-architecture) |
+| Product boundary | Viewer-first; one document; independent explorer; optional editing | [Product scope](#product-scope-v1) |
+| Platforms | Shared baseline before explicitly additive native enhancements | [Cross-platform strategy](#cross-platform-strategy) |
+| Writes | Operation-specific typed Rust commands, explicit errors | [File-write IPC](#file-write-ipc-design) |
+| Local access | Rust holds the grants; webview content cannot nominate an arbitrary path | [Access grants](#access-grants) |
+| Editing | CodeMirror wrapper and one shared preview lifecycle | [Editor and split view](#editor-and-split-view) |
+| UI visibility | Semantic classes for layout-bearing app panels | [Class-based toggles](#class-based-ui-toggle-pattern) |
+| Native dispatch | Async menu reconstruction and dialogs | [Async menu commands](#async-menu-commands) |
+| Recents and resets | Files and folders in one File → Open Recent; bounded Maintenance actions instead of deleting app data | [Native Open Recent and Maintenance menus](#native-open-recent-and-maintenance-menus) |
+| Reading positions | Per-document hint anchored to a heading in the preview, character offsets in the editor | [Heading-anchored reading positions](#heading-anchored-reading-positions) |
 
----
+## Document lifecycle
 
-## Runtime Surface and Capabilities
-
-The current app deliberately keeps the frontend permission surface small. File reads and writes, file watching, native file-open/save dialogs, outbound URL launching, recent-menu rebuilding, and title/menu updates are all exposed as typed Rust commands under `app/src/commands/` (`file.rs`, `menu.rs`, `system.rs`); the WebView does not receive broad filesystem or shell plugin permissions.
-
-### Current Rust Dependencies and Tauri Plugins
-
-| Dependency | Used by | Notes |
-|---|---|---|
-| `tauri` | App shell, WebView, custom commands, menus | Core runtime only; custom protocol enabled by the `custom-protocol` feature |
-| `tauri-plugin-dialog` | Confirm/message dialogs in the frontend; file picker from Rust | The frontend can call confirm/message only; `open_file_dialog` opens the picker from Rust |
-| `tauri-plugin-window-state` | Window bounds persistence | Restores and saves window size/position; `ensure_window_on_screen` (main.rs) clamps the restored rect back on-screen — see below |
-| `tauri-plugin-single-instance` | Additional CLI opens | Forwards a file path to the running app and focuses the window |
-| `tauri-plugin-deep-link` | `markdownviewer:///path` URLs | Routes incoming URLs through Rust validation before emitting `open-file` |
-| `notify` | Live reload | Uses platform-native file events |
-| `open` | External browser launch | Wrapped by `open_url`, which allows only credential-free `http(s)` URLs |
-| `mime_guess` / `urlencoding` | `markdownviewer://` protocol | Decode local image paths and return MIME types safely |
-
-**Off-screen window guard.** `tauri-plugin-window-state` has a long-standing macOS bug where it reads `outer_position()` (which includes an invisible title-bar offset) and re-applies that offset on restore, so the saved window rect drifts downward on each launch and — in packaged builds specifically — can be restored below the visible screen (disconnecting a monitor between launches produces the same "restored off-screen" symptom on any platform). Because a modal error/confirm dialog paints itself centered on the display, the mispositioned main window is easy to miss until the dialog is dismissed. `ensure_window_on_screen` (in `main.rs`, called from `setup` after the plugin has restored state) validates the window rect against its monitor — falling back to the primary monitor when the window is so far off-screen it reports none — and clamps it fully back into bounds. A window that is already on-screen is left untouched, so normal position memory still works; a single launch heals a bad saved position.
-
-### Capability File
-
-`app/capabilities/default.json` grants only the plugin APIs the frontend is expected to call directly:
-
-```json
-{
-    "identifier": "default",
-    "windows": ["main"],
-    "permissions": [
-        "core:default",
-        "deep-link:default",
-        "window-state:allow-restore-state",
-        "window-state:allow-save-window-state",
-        "dialog:allow-confirm",
-        "dialog:allow-message"
-    ]
-}
+```mermaid
+sequenceDiagram
+    actor User
+    participant UI as main.ts
+    participant Rust as document commands
+    participant Render as preview or literal text
+    participant State as AppState and settings
+    User->>UI: Open file / select explorer entry
+    UI->>User: Confirm discard if dirty
+    UI->>Rust: read_document(path, optional folderId)
+    Rust->>Rust: Resolve and check folder session or access grant
+    opt Unfamiliar standalone path
+        Rust->>User: Native "Open File?" confirmation
+    end
+    Rust->>Rust: Bound bytes, decode, record grant and image scope
+    Rust-->>UI: Canonical path, kind, text or error
+    UI->>UI: Ignore stale request generations
+    UI->>Render: Render Markdown or assign literal text
+    UI->>State: Commit successful document
+    UI->>Rust: Start active-document watch
+    UI->>State: Update recents, history, title and menus
 ```
 
-Notably absent: `fs`, `shell`, `store`, and dialog-open permissions. Persistence currently uses guarded `localStorage`; filesystem access is constrained by Rust commands; external links go through `open_url` rather than the shell plugin.
+Folder selection is not document selection. Root state and document state are
+independent; opening, replacing, or closing a folder does not discard the editor.
+Standalone documents need not be inside the open folder.
 
-### Future Plugin Candidates
+### Types and content policy
 
-Future features may justify new permissions, but they should be added at the same time as the feature that needs them:
+`DocumentKind` is `markdown` or `text`. Classification uses the resolved target's
+extension: `.md` / `.markdown`, `.txt`, or extensionless. Other extensions are
+unsupported even if the bytes might be textual.
 
-| Candidate plugin | Feature that would need it | Rule before adding |
-|---|---|---|
-| `tauri-plugin-fs` | Future write-back or export workflows | Prefer typed Rust commands first; grant plugin fs only if a direct frontend API is clearly safer |
-| `tauri-plugin-store` | Preferences panel with structured settings | Current theme/TOC/recent state is simple enough for guarded `localStorage` |
-| `tauri-plugin-shell` | Open-in-editor or reveal-in-file-manager workflows | Keep external browser opening inside `open_url` unless broader shell behavior is required |
-| `tauri-plugin-global-shortcut` | Global command palette shortcut | Current shortcuts are window-scoped menu accelerators |
-| `tauri-plugin-updater` | Auto-update | Requires release signing and update server decisions first |
-| `tauri-plugin-notification` | Toast/notification system | Add only with a documented notification UX |
+Reads require a regular file, check metadata, and also bound the actual read to
+50 MiB plus one sentinel byte. Full-content UTF-8 validation rejects invalid
+encoding and disallowed controls/known binary signatures. An optional UTF-8 BOM
+is retained. There is no lossy conversion, automatic legacy encoding detection,
+or infallible binary classification.
 
----
+Plain text uses `textContent`, never the Markdown pipeline or `innerHTML`.
+Document kind controls language mode, split preview, TOC enablement, and Find.
 
-## Technology Decisions
+### Editing and saving
 
-Each decision below covers the problem context, what was chosen, why it was chosen over alternatives, and what the choice commits the project to. These decisions are stable — a new ADR-equivalent section should be added here (not a separate file) if a major decision is reversed or a new one is made.
+Markdown uses CodeMirror plus a 150 ms debounced preview; text uses CodeMirror
+without a language extension or preview split. Dirty state compares editor text
+against the last loaded/saved baseline. Save and Save As share the typed
+document commands. `write_document` only writes a granted document;
+`write_document_as` only writes the exact destination that the native Save
+dialog returned, and that target is used once.
 
----
+The frontend snapshots path/generation/content before asynchronous saves and
+does not adopt a response into a newer document. Edits typed during a write
+remain dirty. Save As preserves document kind, canonicalizes the destination
+parent, validates its extension, and rejects existing non-regular/symlink
+destinations. Markdown names without an extension default to `.md`.
+
+Both commands save through `replace_file`: the content is written and flushed
+to a hidden temp file beside the document, which is then renamed over it, so a
+crash, power loss or full disk during a save leaves the previous version intact
+instead of a truncated file. The temp file starts as a copy of the original, so
+it keeps the original's permissions (a read-only file still cannot be saved)
+and, on macOS and Windows, its extended attributes, ACLs and alternate data
+streams, such as Finder tags. Rust falls back to the plain in-place write when a
+rename would change the file's identity (a hard-linked file, or one owned by
+another user or group), when the directory is not writable, or when the rename
+is refused, as Windows does while another program holds the file open. Saving
+through a symlink replaces its target and keeps the link.
+
+Before replacing, `write_document` checks that the file still holds the version
+the app last read or wrote. The version is a hash of the content, so a program
+that only touches the file is not a conflict. If the content differs, the file
+has grown past the size limit or it can no longer be read, Rust refuses with a
+fixed message and the UI asks **File Changed on Disk** (Overwrite or Cancel).
+Overwrite saves again without a version; Cancel keeps the edits, and discarding
+them later reloads the file. A write in the moment between the check and the
+rename is not detected. Save As does not check: the native dialog has already
+confirmed replacing its destination.
+
+When a dirty file disappears, the frontend offers Save As. Canceling that picker
+or encountering a write error retains the in-memory document; only explicit
+discard closes it. Native exit requests also use the dirty-state confirmation.
+Rust mirrors dirty state through `sync_edit_menu`; a confirmed `request-exit`
+invokes `exit_application`. On macOS, closing the native window hides it rather
+than quitting, preserving the session. Forced termination cannot be intercepted.
+
+The watcher suppression interval is one second after an own save. A change
+another program makes in that second is not reloaded, but the version check
+still catches it at the next save.
+
+Unsaved edits survive a crash or forced quit through a recovery journal.
+While the document is dirty, `ui/recovery.ts` writes its path, the version the
+edits started from and the edited text through `save_recovery`, at most once a
+second. It deletes the journal through `clear_recovery` once the document is
+clean again: Save, Save As, discarding, opening another document, closing, a
+confirmed exit and Reset All App Data. Writes and deletes run one at a time in
+call order, so a slow write cannot recreate a journal that was just deleted.
+`commands/recovery.rs` keeps one `unsaved-edits` file in the app data
+directory: a JSON line with the path and version, then the raw text. It is
+written by the same atomic replacement as saves and read with a 50 MiB limit;
+a journal that cannot be read is deleted.
+
+At launch, **Restore Unsaved Changes** offers the journal before the pending or
+last document. Restore opens the document through the normal access checks,
+enters Edit Mode with the kept text and restores the starting version, so Save
+still asks before overwriting changes another program made since. Discard
+deletes the journal. If the document no longer opens, the journal stays for the
+next launch; if the file already holds the kept text, it is deleted. Up to one
+second of typing can still be lost, and only one document's edits are kept,
+matching the single open document.
+
+Proportional editor/preview scroll synchronization uses one-shot echo suppression.
+An in-flight render counter prevents preview replacement from pulling the editor
+to the top while typing.
+
+### Navigation and startup
+
+`NavigationHistory` owns a path stack; new opens truncate the forward branch.
+Back/Forward and reload avoid adding another history entry. Relative Markdown
+links are normalized against the document directory; unknown link types are
+prevented from navigating the app shell, and the native
+[navigation guard](#path-navigation-and-command-invariants) cancels anything
+that still tries.
+
+Startup registers native listeners, then consumes a pending cold-launch file
+before trying the saved last document. It never reopens a folder: the explorer
+appears only once a folder is opened, and recent folders wait in
+[File → Open Recent](#open-recent). Restoring the last document is best-effort;
+unreadable paths must not silently replace a working document. A restored path
+without a grant asks once (see
+[access grants](#access-grants)); declining is a silent cancel. If the saved
+last document fails to open (missing, unreadable or declined), the normal error
+handling runs once and `lastFilePath` is cleared so later launches do not retry
+it, unless a newer open has already replaced it.
+The pending native-file handoff is populated by the macOS open event and by
+confirmed deep links. The
+single-instance callback handles subsequent CLI paths, but ordinary first-launch
+positional arguments are not read, which is
+[deferred](backlog.md#deferred-scope); keep that gap separate from implemented
+native-open restoration.
+
+## Folder browsing and plain-text documents
+
+### Listings and symlinks
+
+`open_folder` canonicalizes a readable root and creates a monotonically changing
+folder session. A folder that has no grant (it did not come from the native
+picker, a native drop or an earlier confirmation) first shows a native
+"Open Folder?" confirmation. `list_directory` returns immediate children, folders first with
+deterministic name ordering, in pages of 1,000. Hidden entries are included.
+Enumeration never reads document contents; open-time validation is authoritative.
+
+```mermaid
+flowchart TD
+    Path["Explorer path and session ID"] --> Session{"Current session?"}
+    Session -->|No| Reject["Explicit error"]
+    Session -->|Yes| Lexical{"Lexically beneath root?"}
+    Lexical -->|No| Reject
+    Lexical -->|Yes| Resolve["Resolve path components"]
+    Resolve --> Boundary{"Targets inside root and no ancestor cycle?"}
+    Boundary -->|No| Disabled["Visible disabled entry or access error"]
+    Boundary -->|Yes| Read["List directory / read supported document"]
+```
+
+Internal symlinks retain their alias path in the tree and expose their canonical
+target for document highlighting. Broken links, outside-root targets, and
+ancestor-directory cycles are disabled. Search additionally deduplicates
+canonical directories, so an alias does not multiply the traversal.
+
+Root containment is an application policy, not an OS sandbox. Canonicalization
+checks do not by themselves eliminate concurrent rename/symlink races. Treat
+attacker-writable directories as untrusted; do not broaden these APIs without
+reviewing handle-based filesystem access.
+
+### Viewport and scale
+
+`VirtualTree` mounts 32px rows for the viewport plus six overscan rows on either
+side. A key-to-index map resolves focused rows without a linear scan on every
+scroll. An offscreen focused row remains mounted. Keyboard movement uses the
+complete flattened model and scrolls the target into view before focusing it.
+
+Flattening is iterative, so browsing depth does not consume JavaScript recursion
+stack. Refreshed directories retain previously loaded page counts and active
+selection; non-advancing offsets produce an error rather than a request loop.
+DOM virtualization does not make enumeration constant-space: Rust still lists
+and sorts the immediate directory, and the frontend caches loaded entries.
+
+### Search and filesystem changes
+
+Name search is recursive, case-insensitive, off-thread, cancellable on query or
+session changes, and bounded to 500 matches. It includes hidden/unexpanded
+directories and reports partial results/errors. It is not an index or content
+search and has no hard runtime bound for a huge tree with few matches.
+
+The explorer has its own `notify` watcher, separate from the active document
+watcher. Loaded canonical directory targets are watched non-recursively; 300 ms
+debouncing coalesces changes. Up to four refresh workers reload expanded
+directories. Watch errors expose manual Refresh; listing errors show Retry
+without pretending an inaccessible directory is empty.
+
+### Layout and persistence
+
+The fixed-width 240px explorer sits outside the editor/preview split with its own
+scroll container. Below 1100px, TOC yields to explorer/editing; below 760px the
+explorer is a toggleable overlay. Saved TOC preference is not overwritten.
+
+`settings.ts` keeps explorer state — expanded paths, selected file, focused tab
+stop and scroll offset — per folder, for the five folders File → Open Recent
+lists, and drops a folder's state when it leaves that list. The explorer saves
+state only while its folder is in that list, so a folder left open after Clear
+Recent Items is not remembered again until it is reopened. Opening a folder
+again, from any entry point, restores its state, loading ancestor pages as
+necessary without opening a document. Selection follows the open document, so
+the saved file is revealed only if it is still the one open. Closing a folder
+saves its state and keeps its [File → Open Recent](#open-recent) entry; nothing
+reopens it at launch.
+
+## Rendering pipeline
+
+```mermaid
+flowchart LR
+    Source["Markdown string"] --> Parse["remark-parse and remark-gfm"]
+    Parse --> BundleRemark["Enabled remark extension hooks"]
+    BundleRemark --> HAST["remark-rehype and rehype-raw"]
+    HAST --> Prepare["Extract Mermaid, resolve images, heading slugs"]
+    Prepare --> BundleRehype["Enabled rehype extension hooks"]
+    BundleRehype --> Sanitize["rehype-sanitize"]
+    Sanitize --> Highlight["Shiki dual-theme highlighting"]
+    Highlight --> HTML["rehype-stringify"]
+    HTML --> Final["DOMPurify HTML boundary"]
+    Final --> DOM["Preview DOM"]
+    DOM --> Images["Image error handlers"]
+    Images --> Mermaid["Mermaid SVG and SVG sanitizer"]
+    Mermaid --> Enhance["Copy buttons, TOC and Find"]
+```
+
+The unified/Shiki work runs in a module worker. `renderClient.ts` correlates
+requests and falls back to in-thread rendering when workers are unavailable or
+fail. Mermaid and DOM-dependent enhancements run on the UI thread after layout.
+The fallback preserves functionality but can block the UI for large input.
+
+Processors are frozen and cached per canonical enabled-bundle set. Per-render
+base path travels through VFile data, not mutable plugin options. Shiki grammars,
+themes, and WASM are bundled locally; `Response.bytes()` compatibility is supplied
+when the WebView lacks that newer API.
+
+Mermaid is initialized explicitly and rendered asynchronously. Diagram source is
+retained for theme re-rendering; render IDs are session-unique. Invalid/empty
+diagrams get text placeholders. SVG sanitization is a separate boundary from HTML
+sanitization because diagram labels can include foreignObject HTML.
+
+### Pipeline ordering and extension rules
+
+Raw HTML must become HAST before image resolution and sanitization; otherwise
+author-written `<img>`/`<code>` nodes bypass the same transformations as Markdown.
+Mermaid extraction works at the HAST level to avoid nested `<pre>` wrappers from
+MDAST code-handler overrides. It removes the Mermaid language marker and marks
+the `<pre>` so Shiki does not process diagram source as code.
+
+Heading IDs are generated before AST sanitization. Bundle output is also
+sanitized. Shiki runs after the AST boundary and emits trusted generated
+highlight markup; the final DOMPurify HTML boundary still runs **before**
+`preview.ts` assigns the result to the live DOM. Do not describe this as a
+post-insertion security pass.
+
+The worker receives enabled bundle IDs per request; it cannot read localStorage.
+Adding a plugin must preserve worker/browser compatibility. A frozen processor
+avoids rebuilding the plugin chain, but parsing and rendering still allocate per
+document; freezing does not make rendering allocation-free.
+
+## Mermaid rendering
+
+`mermaid.ts` initializes with `startOnLoad: false`, then awaits
+`mermaid.render(id, source)` after preview layout exists. Session-unique
+`mermaid-` IDs avoid stale render identifiers and heading-ID collisions without
+calling private cache-reset APIs. A successful block becomes
+`figure.mermaid-diagram`; its source is stored in `data-mermaid-src`.
+
+The current configuration uses `securityLevel: 'loose'` to preserve HTML labels.
+It is **not** the iframe-based `sandbox` mode; `strict` should not be described
+as inherently iframe-based. Generated SVG is untrusted and passes through
+`sanitizeSvgFragment` before preview insertion.
+
+The custom sanitizer exists to preserve HTML label nodes inside SVG
+`foreignObject`: Mermaid renders labels as `<foreignObject><div><span>`, and
+DOMPurify's namespace validation strips HTML-namespace children (`div`, `span`,
+`p`) from SVG-namespace `foreignObject` regardless of `ADD_TAGS`/`ADD_ATTR`, so
+configuration alone could not keep labels. It parses with `DOMParser`, removes
+script, frame, object, embed, form, meta, base and link elements, strips event
+attributes and dangerous-scheme values, and drops every anchor target that is
+not an in-page `#fragment`, whether written as `href` or Mermaid's `xlink:href`.
+A diagram `click … href` therefore cannot navigate the app window.
+Parsing is script-inert, but is not a universal guarantee against resource
+loading: SVG/HTML resource behavior must also be constrained by CSP and tested.
+The Markdown DOMPurify pass does not sanitize diagrams rendered afterward.
+
+Empty sources become neutral placeholders without calling Mermaid. Parse/render
+errors produce DOM-built error figures with the message and raw source assigned
+as text, not interpolated HTML. Theme re-render errors leave the existing diagram
+in place; ordinary render failures are logged and shown inline.
+
+## Technology decisions
+
+Each decision records context, choice, rationale, alternatives and consequences.
+Retain this history when replacing a technology: explicitly supersede the
+decision instead of silently erasing its motivation. Dates below are the
+original decision dates, not claims that all later features existed then.
 
 ### Framework: Tauri v2
 
 **Date:** 2026-05-16 · **Status:** Accepted
 
-#### Context
+**Context.** The app needs rich HTML/CSS rendering, Mermaid's JavaScript/DOM
+environment, local file watching, native menus/dialogs, and desktop bundles. It
+should be practical to leave open alongside an editor.
 
-Markdown Viewer is a desktop markdown viewer targeting macOS and Windows. The framework must:
+**Decision.** Use Tauri v2 with a Rust backend and TypeScript frontend. macOS uses
+WKWebView; Windows uses WebView2. All filesystem and OS integration crosses
+explicit Rust commands rather than exposing a Node runtime or frontend fs API.
 
-- Render a rich HTML/CSS/JS UI (markdown, Mermaid diagrams, syntax highlighting)
-- Read and watch files on the local filesystem
-- Ship as a native app bundle on macOS (`.dmg`) and Windows (`.msi`/`.exe`)
-- Keep resident memory low — it is a passive viewer that may be open all day alongside an editor
-- Have a sustainable maintenance path and active ecosystem
+**Rationale and alternatives.**
 
-#### Decision
-
-**Use Tauri v2** with a Rust backend and a WebView frontend (TypeScript + HTML/CSS).
-
-- **macOS:** WKWebView (OS-native, Safari engine)
-- **Windows:** WebView2 (OS-native, Chromium-based; ships with Windows 11, auto-installs on Windows 10)
-- **Backend:** Rust, communicating with the frontend via typed `invoke()` commands
-- **Frontend:** TypeScript, using the `@tauri-apps/api` SDK
-
-#### Rationale
-
-**Memory and installer size:**
-
-| Metric | Electron | Tauri v2 |
+| Alternative | Why the project chose Tauri instead | Trade-off retained |
 |---|---|---|
-| Resident RAM — idle, macOS | 140–180 MB | 50–75 MB |
-| Resident RAM — idle, Windows | 180–243 MB | 60–90 MB |
-| Installer size | 80–120 MB (bundles Chromium) | 3–8 MB (uses OS WebView) |
-| Cold start | ~1.5–3 s | ~0.5–1 s |
+| Electron | Avoid bundling Chromium and a Node backend for a focused viewer | Electron can offer a more uniform browser runtime; Tauri must handle OS WebView differences |
+| Native Rust UI / egui | Mermaid and rich document layout already depend on browser JS/DOM/CSS | A native UI would need a separate renderer or embedded browser/JS integration |
+| Wails | Reuse Rust and the Tauri dialog, state, deep-link and packaging ecosystem | A Go/WebView architecture is viable; this is a project-fit decision, not a general safety ranking |
+| Tauri v1 | Use v2's current plugin/capability model | Capabilities still do not replace validation in custom application commands |
 
-Markdown Viewer is a viewer app — it may be open all day alongside an editor. A 3× memory advantage for an idle process is significant.
+Using the OS WebView avoids shipping another browser engine, but exact startup,
+RAM and installer-size claims require project measurements. Earlier illustrative
+framework numbers are not app benchmarks and are not release guarantees.
 
-**Why not native Rust frontend (egui)?**
-
-Mermaid.js v11+ runs as a JavaScript library. It uses Promises, async rendering, and a large internal dependency tree. Running it outside a JS runtime requires embedding a JS engine (rusty_v8 / deno_core), which adds ~50 MB of binary, requires manually pumping the V8 microtask queue, and provides no accessibility tree, CSS layout, or DOM. The WebView gives us the full browser platform for free.
-
-**Why not Wails?**
-
-Wails is architecturally similar (Go backend + WebView frontend), but Tauri gives this project first-party window-state, dialog, single-instance, deep-link, bundling, and capability primitives in the same ecosystem as the Rust backend.
-
-**Why Tauri v2 over v1?**
-
-Tauri v2 introduces the **Capabilities security model** — a declarative allowlist for built-in and plugin APIs. Markdown Viewer uses that model to avoid exposing direct `fs` or `shell` APIs to the WebView; file and URL operations stay behind typed Rust commands.
-
-#### Alternatives Rejected
-
-| Framework | Verdict |
-|---|---|
-| Electron | Rejected — 3× RAM overhead, 10× installer size |
-| Native Rust / egui | Rejected — cannot run Mermaid.js without a JS runtime; no CSS layout |
-| Wails (Go + WebView) | Rejected — smaller plugin ecosystem, no Rust safety guarantees |
-| Tauri v1 | Superseded — Capabilities model is strictly better for this app's security posture |
-
-#### Consequences
-
-- Rust is the backend language for all file I/O, file watching, and platform integration
-- TypeScript is the frontend language for all rendering and UI logic
-- The Tauri plugin ecosystem handles cross-cutting concerns (storage, window state, deep links, updates)
-- Built-in and plugin API access must stay minimal in `app/capabilities/default.json`; application behavior should prefer typed Rust commands for filesystem and OS integration
-- WebView rendering fidelity is tied to OS WebView versions (Safari on macOS, WebView2 on Windows) — test on both
-- Node.js modules that require a Node runtime cannot be used in the backend
-- Direct filesystem access from the frontend is not permitted
-
----
+**Consequences.** Keep plugin permissions minimal; test WKWebView and WebView2.
+Browser-compatible ESM libraries can run in the frontend; packages needing Node
+APIs cannot be used as if the packaged app had a Node backend. Signing, native
+prerequisites and installers remain platform-specific responsibilities.
 
 ### Markdown Parser: remark/unified
 
 **Date:** 2026-05-16 · **Status:** Accepted
 
-#### Context
+**Context.** CommonMark/GFM rendering needs source positions and safe extension
+points for proposed syntax such as definition lists, abbreviations, math,
+superscript/subscript, highlights and callouts.
 
-The core feature is rendering markdown to HTML. The parser must:
+**Decision.** Use `unified`, `remark-parse`, `remark-gfm`, `remark-rehype`, rehype
+transforms and `rehype-stringify`. Add remark plugins before HAST conversion and
+rehype plugins before sanitization. Do not add a parallel HTML-string parser.
 
-- Support CommonMark and GitHub Flavored Markdown (GFM) accurately
-- Be extensible — definition lists, abbreviations, superscript, subscript, highlights, math, callouts, and more are tracked in the future backlog
-- Resolve the `~`/`~~` conflict (subscript vs. GFM strikethrough) correctly regardless of plugin registration order
-- Annotate AST nodes with source positions (needed for planned task write-back)
-- Run in a browser WebView — no Node.js at runtime
+**Rationale.** MDAST/HAST make document transformations explicit and testable.
+Micromark provides tokenizer-level extension points, and every AST node carries
+`position.start.line` / `position.end.line`. That source information can support
+future targeted writes: proposed task write-back could annotate rendered
+checkboxes with a `data-line` attribute and write only that source line after
+re-verifying the line still matches. For example, proposed `~text~`
+subscript must coexist with GFM `~~text~~` strikethrough at the delimiter level,
+not through regex rewriting of serialized HTML.
 
-#### Decision
+This is an extension design requirement, not a claim that arbitrary plugins
+automatically compose or that subscript already works. A chosen plugin still
+needs delimiter, nesting, escaping and registration-order tests. Source
+positions also require care after transformations and external file changes.
 
-**Use the remark/unified ecosystem:**
-
-- `unified` — pipeline orchestrator
-- `remark-parse` — markdown → mdast (using micromark tokenizer)
-- `remark-gfm` — GFM extensions (tables, task lists, autolinks, footnotes, strikethrough)
-- `remark-rehype` — mdast → hast
-- `rehype-stringify` — hast → HTML string
-
-Extensions are added as remark plugins (before `remark-rehype`) or rehype plugins (after).
-
-#### Rationale
-
-**The `~`/`~~` delimiter conflict:**
-
-GFM strikethrough uses `~~text~~`; the planned subscript syntax uses `~text~`. These conflict in naive parsers.
-
-remark/micromark resolves this at the **tokenizer level** — delimiter runs are classified by length (`~~` is a run of 2, `~` is a run of 1) before any plugin's parser function runs. `~a~~b~~c~` correctly produces `<sub>a<del>b</del>c</sub>` regardless of plugin order.
-
-markdown-it resolves this at **plugin registration order** — strikethrough must be registered before subscript, or `~~text~~` becomes `<sub>~text~</sub>`. Any developer adding a plugin without knowing this constraint can silently break existing rendering.
-
-**Source positions:**
-
-micromark attaches `position.start.line` / `position.end.line` to every AST node. Planned task write-back can annotate `<input type="checkbox">` elements with `data-line` attributes for precise single-line file writes. markdown-it's token stream does not carry source positions equivalently.
-
-**Plugin completeness:**
-
-| Feature | Plugin |
+| Alternative | Trade-off behind the choice |
 |---|---|
-| Footnotes | `remark-gfm` (built-in) |
-| Definition lists | `remark-definition-list` |
-| Abbreviations | `remark-abbr` |
-| Superscript + subscript | `remark-supersub` |
-| Highlight (`==text==`) | `remark-mark` or custom micromark extension |
-| Math | `remark-math` + `rehype-katex` |
-| Frontmatter | `remark-frontmatter` + `remark-extract-frontmatter` |
-| Callouts | Custom remark plugin |
-| Syntax highlighting | `@shikijs/rehype` |
+| markdown-it | A viable renderer, but the project prefers structural AST transforms and one extension model over managing token/plugin interactions |
+| pulldown-cmark | Would move Markdown rendering into Rust and require a different frontend extension/highlighting integration |
+| Marked | Its lexer/token extension model differs from the MDAST/HAST ecosystem chosen here |
+| commonmark.js | CommonMark baseline alone does not supply the desired GFM and extension pipeline |
 
-All ship as ES modules with no Node.js built-in dependencies — they run identically in the Tauri WebView.
-
-#### Alternatives Rejected
-
-| Parser | Verdict |
-|---|---|
-| markdown-it | Rejected — `~`/`~~` plugin order dependency is a maintenance hazard |
-| pulldown-cmark (Rust) | Rejected — cannot run in the WebView frontend; would require separate Rust HTML renderer |
-| Marked | Rejected — regex-based, no AST, limited extensibility |
-| commonmark.js | Rejected — strict CommonMark only; no extension model |
-
-#### Consequences
-
-- The unified pipeline is the single entry point for all markdown processing — no parallel parsing paths
-- All new syntax extensions must be implemented as remark or rehype plugins — no regex post-processing on HTML strings
-- micromark is the tokenizer — delimiter conflict resolution is guaranteed by the tokenizer, not by plugin ordering conventions
-
----
+**Consequences.** One shared pipeline serves open/reload/live preview. Candidate
+plugins (`remark-definition-list`, `remark-abbr`, `remark-supersub`, math and
+frontmatter plugins) remain proposals until reviewed, added, sanitized and
+tested. Do not claim browser compatibility or maintenance status for an untested
+candidate package merely because it appears in the roadmap.
 
 ### Syntax Highlighter: Shiki
 
 **Date:** 2026-05-16 · **Status:** Accepted
 
-#### Context
+**Context.** Code-heavy documents need local syntax highlighting and light/dark
+switching without re-highlighting every block.
 
-Fenced code blocks must be syntax-highlighted. The highlighter must:
+**Decision.** Use `@shikijs/rehype` with bundled `github-light` and `github-dark`
+themes, generating both palettes during Markdown rendering.
 
-- Produce output visually consistent with VS Code (the reference environment for most users)
-- Support light and dark themes without a page reload or flash of unstyled content
-- Handle 100+ languages without requiring a full re-render when the theme changes
-- Work in a browser WebView (no Node.js APIs)
-- Integrate cleanly with the remark/rehype pipeline
+**Rationale.** Shiki uses TextMate grammars, familiar to VS Code users, and
+integrates directly with HAST. Generated spans expose `--shiki-light` and
+`--shiki-dark`; CSS selects the palette from `html.dark`. No highlight stylesheet
+or grammar is fetched from a CDN. This does not promise pixel-identical VS Code
+output across grammar/theme versions.
 
-#### Decision
-
-**Use Shiki** via `@shikijs/rehype` with the `github-light` and `github-dark` themes.
-
-- Register as a rehype plugin after `remark-rehype`
-- Configure both themes simultaneously using Shiki's dual-theme CSS variable mode
-- Theme switch is a CSS variable toggle — no re-render of code blocks required
-
-#### Rationale
-
-**Token accuracy:**
-
-Shiki uses the same TextMate grammar engine as VS Code. Token boundaries and scope assignments are identical to what VS Code shows for the same code.
-
-highlight.js uses a heuristic parser — it produces roughly accurate results for common languages but diverges from VS Code on edge cases (template literals, JSX, complex regex, Rust lifetimes).
-
-**Dual-theme without re-render:**
-
-Shiki's dual-theme mode emits `<span>` elements with CSS custom properties:
-
-```css
-span { color: var(--shiki-light); }
-html.dark span { color: var(--shiki-dark); }
-```
-
-Switching from light to dark is a single `html.dark` class toggle. No re-parsing, no re-rendering, no flash. highlight.js and Prism require either a separate CSS stylesheet swap (FOUC) or duplicated HTML for both themes.
-
-**No external stylesheet:**
-
-Shiki inlines all color values as `style` attributes on `<span>` elements. There is no external `shiki.css` to load, no CDN dependency, and no timing issue between HTML injection and style loading.
-
-**Pipeline integration:**
-
-`@shikijs/rehype` processes `<code>` elements in the hast tree before HTML serialization — the right integration point in the unified pipeline.
-
-#### Alternatives Rejected
-
-| Highlighter | Verdict |
+| Alternative | Trade-off |
 |---|---|
-| highlight.js | Rejected — heuristic parser; diverges from VS Code token boundaries; FOUC on theme switch |
-| Prism.js | Rejected — same token accuracy concern; fragmented plugin ecosystem |
-| rehype-highlight | Rejected — wrapper around highlight.js; inherits its limitations |
-| CodeMirror highlighting | Rejected — designed for editable code; heavyweight for a read-only viewer |
+| highlight.js / rehype-highlight | Heuristic tokenization diverges from VS Code-style TextMate output on edge cases such as template literals, JSX, complex regular expressions and Rust lifetimes; would also require separate output/theme integration |
+| Prism | Another viable grammar/plugin ecosystem, but not the TextMate path selected here |
+| CodeMirror highlighting | Appropriate for the editor; do not mount editor machinery for every read-only code block |
 
-#### Consequences
-
-- Both `github-light` and `github-dark` themes are generated at render time — not at theme-switch time
-- Theme switching is a CSS variable change only — no re-render of code blocks
-- Shiki's grammar bundle is loaded once at app startup (lazy-load on first render is acceptable)
-- Languages not in Shiki's default bundle fall back to plain text — no crash
-- Runtime grammar loading from a CDN is not permitted — all grammars must be bundled (offline-first, per Product Scope)
-- `style` is allow-listed on `<span>` and `<pre>` specifically in `sanitize.ts` — not globally
-
----
+**Consequences.** Bundle grammar/WASM cost is paid locally. The app pre-warms
+rendering at startup; unsupported code languages should remain readable rather
+than fail the document. Code themes switch with CSS; Mermaid uses a separate
+re-render path. Keep style allowance narrow and re-test the final HTML boundary
+when generated Shiki markup changes. A compatibility shim supplies
+`Response.bytes()` through `arrayBuffer()` in older WebViews.
 
 ### Diagram Renderer: Mermaid.js
 
 **Date:** 2026-05-16 · **Status:** Accepted
 
-#### Context
+**Context.** Markdown diagram fences should work offline without asking users
+to install Java, a separate diagram executable, or a rendering server.
 
-Fenced code blocks tagged ` ```mermaid ` must render as diagrams. The renderer must:
+**Decision.** Bundle Mermaid and use its asynchronous SVG render API, explicit
+initialization, unique IDs, separate sanitizer and source-retaining figures.
+The implementation details are in [Mermaid rendering](#mermaid-rendering).
 
-- Run entirely client-side in the WebView — no external server or process
-- Support flowcharts, sequence diagrams, Gantt charts, class diagrams, ER diagrams, and more
-- Produce SVG output (vector, scalable, selectable text)
-- Work offline — no CDN or remote API calls
-- Support theme switching (light/dark) without reloading the file
+**Rationale.** One browser library covers flowcharts, sequence/class/state/ER
+diagrams, Gantt, git graphs, pie, mindmaps and other upstream dialects. SVG keeps
+vector quality and offers future export/inspection/accessibility hooks. A
+Promise-based API fits the existing lifecycle, but does not itself move DOM
+layout off-thread or guarantee responsive rendering of a complex diagram.
 
-#### Decision
-
-**Use Mermaid.js v11+** for all diagram rendering.
-
-- Initialize with `startOnLoad: false` to control rendering timing
-- Render each block using `mermaid.render(id, source)` — returns a Promise
-- Sanitize the returned SVG with a custom DOM-based sanitizer before DOM insertion
-- Replace `<pre class="mermaid-source">` with `<figure class="mermaid-diagram">` containing the sanitized SVG
-- Store the source in `figure.dataset.mermaidSrc` for in-place theme re-renders
-
-`securityLevel: 'loose'` is required to produce inline SVG (the alternative wraps it in an iframe, breaking CSS theming). The custom post-render sanitizer compensates — see [Mermaid Rendering](#mermaid-rendering) for details.
-
-#### Rationale
-
-**Pure JavaScript, runs in the WebView:**
-
-Mermaid.js is a pure TypeScript/JavaScript library with no native code dependencies. PlantUML requires a Java runtime or remote server. Graphviz is a C library needing a native build or WASM compilation. Both add significant operational complexity.
-
-**Widest format coverage:**
-
-Mermaid covers all required diagram types with a single library and is the de-facto standard for diagrams in markdown — GitHub, GitLab, Notion, Obsidian, and VS Code all use it. Users authoring ` ```mermaid ` blocks expect Markdown Viewer to render them exactly as those platforms do.
-
-**Async API (v10+):**
-
-Mermaid v10+ uses a Promise-based API:
-
-```js
-const { svg } = await mermaid.render(id, source)
-```
-
-This integrates cleanly with the async rendering pipeline and avoids layout jank on pages with many diagrams.
-
-**SVG output:**
-
-SVG is vector (scalable without quality loss), copyable/exportable, inspectable by screen readers with `role="img"`, and can be targeted by a future Diagram Inspector. Raster canvas output loses all of these properties.
-
-**Why DOMPurify cannot be used for SVG sanitization:**
-
-Mermaid v11 renders node labels as `<foreignObject><div><span>` inside SVG. DOMPurify's namespace validation strips HTML-namespace children (div, span, p) out of SVG-namespace `<foreignObject>`, regardless of `ADD_TAGS` or `ADD_ATTR` — leaving every node box empty. The custom sanitizer works around this; see [Mermaid Rendering](#mermaid-rendering).
-
-#### Alternatives Rejected
-
-| Renderer | Verdict |
+| Alternative | Why it is not the current engine |
 |---|---|
-| PlantUML | Rejected — requires Java runtime or remote API; violates offline requirement |
-| Graphviz | Rejected — C library; WASM version not production-ready for complex diagrams |
-| D2 | Rejected — too new; authors do not yet write ` ```d2 ` blocks |
-| viz.js (Graphviz WASM) | Rejected — ~3 MB WASM binary; limited diagram type coverage vs Mermaid |
+| PlantUML | Adds a Java/native or remote-service integration path |
+| Graphviz / viz.js | Adds a distinct native/WASM format and distribution/rendering surface |
+| D2 | Adds another authoring dialect, toolchain and maintenance commitment |
 
-#### Consequences
+These are scope choices, not claims that alternative projects are immature or
+incapable. Upstream Mermaid support does not guarantee identical layout to every
+hosting platform or certify every diagram type in this app.
 
-- Mermaid.js is bundled in the app — not loaded from a CDN
-- All diagram types supported by Mermaid v11 are in scope; types not in Mermaid are out of scope for v1
-- Mermaid renders asynchronously — the page handles a "rendering" → "rendered" state transition per diagram
-- SVG `id` values generated by Mermaid must not collide with heading anchor `id` values — Mermaid IDs are prefixed with `mermaid-`
-- An incrementing counter (not a content hash) generates unique render IDs within a session, preventing Mermaid's internal SVG ID cache from serving stale results
+**Consequences.** Mermaid stays locally bundled. Invalid diagrams have visible
+source/error fallbacks. Theme changes re-render SVG from retained source without
+re-reading the file. New diagram features must be reviewed against sanitization,
+resource loading, accessibility and main-thread cost.
 
----
+### Plugin bundle architecture
 
-### Plugin Bundle Architecture
+**Date:** 2026-05-16 · **Status:** Accepted design; syntax implementation pending
 
-**Date:** 2026-05-16 · **Status:** Accepted
+**Context.** Future syntax needs configuration without an unmanageable list of
+independent toggles or an unavoidable all-on parser. Some delimiters appear in
+ordinary prose: `==` is equality in pseudocode and `^text^` can appear in shell
+commands, so users must be able to disable the syntax that would misread them.
 
-#### Context
+**Decision.** Group related syntax by domain. `ui/renderer/bundles.ts` defines:
 
-Markdown Viewer will support many markdown extensions beyond CommonMark and GFM: superscript, subscript, highlight, footnotes, definition lists, abbreviations, callouts, image captions, math, and more. Each is a remark or rehype plugin. The question is how to organize, toggle, and test them.
-
-**Options considered:**
-
-- **A — Individual toggles:** every plugin independently on/off in settings
-- **B — Bundle groups:** plugins grouped into themed bundles, toggled as a unit
-- **C — All always on:** no toggles
-
-#### Decision
-
-**Use bundle groups (Option B).** Plugins are grouped by syntactic domain. Each bundle is toggled as a unit.
-
-| Bundle | Features | Reason for grouping |
+| Slot | Intended features and grouping rationale | Current status |
 |---|---|---|
-| R1 — Extended Inline | Superscript (`^`), Subscript (`~`), Highlight (`==`) | Share single-character delimiter parsing; `remark-supersub` implements both together |
-| R2 — Block Extensions | Footnotes, Definition Lists, Abbreviations | Non-GFM block constructs; share no parser infrastructure with inline bundles |
-| R3 — Callouts | GitHub-style alert blockquotes (`> [!NOTE]`) | Single plugin pattern; distinct from other block extensions |
-| R4 — Image Enhancements | Image captions, Pandoc-style sizing (`{width=N}`) | Both modify image rendering; natural pair |
+| R1 — Extended Inline | Superscript, subscript, highlight; related delimiter behavior | Empty |
+| R2 — Block Extensions | Definition lists and abbreviations; related documentation constructs | Empty; footnotes already come from core GFM, not a future toggle |
+| R3 — Callouts | Styled alert blockquotes with their own transform | Empty |
+| R4 — Image Enhancements | Captions and dimensions both change image rendering | Empty |
 
-**Standalone features** (unique toggle semantics or separate UI surface, not bundled):
+The registry, validation, persistence and processor-cache plumbing are implemented,
+but no preferences panel exposes them. Do not market slot labels as shipped
+features. Settings store a canonical enabled-ID list, not one persisted boolean
+per individual syntax feature. The worker receives that list with each request.
 
-| Feature | Why standalone |
-|---|---|
-| Task List Write-back | Has a separate enable/disable because it writes to disk |
-| Frontmatter Display | Has its own collapsible panel UI |
-| Mermaid Theme | Has its own submenu with multiple choices |
+**Rationale and alternatives.** Individual feature toggles increase settings and
+combination-testing cost; all-on syntax can reinterpret existing documents.
+Bundles are the chosen middle ground. Some groupings also follow package shape:
+the candidate `remark-supersub` provides superscript and subscript together, so
+splitting them into separate toggles would require a custom fork. Disk-writing task toggles, collapsible
+frontmatter and diagram-theme menus have distinct safety/UI semantics and remain
+standalone proposals, not reasons to overload these bundles.
 
-#### Rationale
+**Consequences and extension procedure.**
 
-**Why not individual toggles?**
-
-Individual toggles create a large settings surface. A user enabling superscript but forgetting subscript would see asymmetric behavior. `remark-supersub` implements both in a single micromark extension — splitting them requires a custom fork. For R2, the three extensions don't interact syntactically but in practice users who want definition lists also want footnotes — three separate settings entries add noise without benefit.
-
-**Why not all-on?**
-
-Some extensions introduce syntax that collides with common writing patterns: `==text==` (highlight) can appear in mathematical pseudocode where `==` means equality; `^text^` (superscript) can appear in shell commands. Users need to disable extensions that interfere with their documents.
-
-**Bundle granularity:**
-
-Bundles are coarser than individual features but finer than "all extensions on/off," matching the natural author mental model: "I write chemistry docs, I need subscript/superscript" or "I write technical docs, I need definition lists."
-
-#### Consequences
-
-- Settings store one boolean per bundle (R1, R2, R3, R4) and per standalone feature
-- The remark pipeline is rebuilt when a bundle setting changes — not patched in place
-- Tests are written per-bundle, covering the full set of features within it
-- New markdown extensions must be assigned to an existing bundle or justify a new one
-- Per-feature toggles within a bundle are ruled out; dynamic plugin injection without a pipeline rebuild is ruled out
-
-#### Implementation status
-
-The **scaffolding is landed** (`ui/renderer/bundles.ts`): the R1–R4 slots, the enabled-set persistence (`settings.getEnabledBundles` / `setEnabledBundles`, key `bundles`), the `collectBundlePlugins` collector, and the processor-rebuild path (`buildProcessor` + a per-enabled-set frozen-processor cache in `pipeline.ts`) all exist and are tested. Each bundle currently contributes **empty** `remarkPlugins` / `rehypePlugins` lists, so toggling a bundle is a no-op on rendered output until real plugins are wired in.
-
-Adding a bundle's plugins later is a single-registry edit with no plumbing changes:
-
-1. `pnpm add` the remark/rehype plugin(s).
-2. Populate the bundle's `remarkPlugins` / `rehypePlugins` factory in `bundles.ts`.
-3. If the plugin emits new elements/attributes, extend `sanitizeOptions` (`sanitize.ts`) — bundle rehype plugins run **before** `rehypeSanitize`, so their output is still sanitized.
-4. Add per-bundle feature tests.
-
-Enabled bundles are read on the main thread (`settings.getEnabledBundles`) and passed into the render worker per request — the worker has no access to `localStorage`.
-
----
+1. Review the candidate package and add a direct dependency only when used.
+2. Populate its bundle's remark/rehype plugin factory.
+3. Extend the sanitizer narrowly for any new output.
+4. Test feature behavior, disabled behavior and interactions with existing syntax.
+5. Rebuild/cache a processor for the enabled set; never mutate a frozen chain.
 
 ### Product Scope (v1)
 
-**Date:** 2026-05-16 · **Status:** Accepted
+**Date:** 2026-05-16 · **Status:** Accepted, evolved by later editor/explorer work
 
-#### Context
+**Context.** Editing, folder browsing, remote previews, export and additional
+diagram engines could each turn a dedicated reader into a much larger product.
+Keep the original viewer-first purpose visible as scope evolves.
 
-Multiple editor- and server-adjacent features were raised during planning: a split view with a code editor pane, folder sidebar, remote URL preview, export to PDF/HTML, and alternative diagram engines (PlantUML, Graphviz, D2). Decisions were needed to bound v1 scope and avoid scope creep that would delay a working product.
+**Decision.** The current baseline is offline-first, one active document,
+optional editing and an independent folder explorer.
 
-#### Decision
-
-**v1 ships as a viewer-only, single-file, offline-first app.**
-
-| Constraint | Decision | Rationale |
+| Boundary | Current decision | Motivation / evolution |
 |---|---|---|
-| ~~Viewer-only~~ | ~~No editor pane or split view~~ **Superseded** — see [Editor and Split View](#editor-and-split-view) | Originally deferred; a split CodeMirror editor with explicit save was subsequently added. The default remains view-only. |
-| Single file | No folder sidebar or file browser | Folder watch, tree UI, file sorting are a separate product concern. Single-file works for the primary use case. |
-| Offline-first | No remote URL preview | Remote fetching requires network permissions, CORS handling, auth, and an error model for flaky connections. |
-| Export last | Export to PDF/HTML is future scope | Export quality requires polishing print styles and testing across document types. Must not block core viewer features. |
-| Mermaid only | PlantUML, Graphviz, D2 removed | Each requires a separate runtime, build pipeline, and maintenance. Mermaid covers the overwhelming majority of diagrams users actually write. |
+| Viewer-first | Reading is the default; editing is opt-in | The original viewer-only restriction was superseded by [Editor and split view](#editor-and-split-view), not by an IDE roadmap |
+| Single active document | Folder navigation shares one open/save/history lifecycle | Changing a root is not permission to discard the document |
+| Offline-first | No remote Markdown fetching or cloud renderer | Avoid network/auth/CORS requirements in the core reading path |
+| Export later | PDF/self-contained HTML remain proposals | Print quality, assets and platform behavior need their own acceptance |
+| Mermaid only | No PlantUML/Graphviz/D2 integration | Keep runtimes and maintenance proportional to the product |
 
-#### Rationale
+**Rationale.** A dedicated reading surface is useful alongside an editor. Local
+diagrams, search, hierarchy and quick corrections support that position without
+requiring accounts, background network workspaces or a multi-tab IDE.
 
-**Viewer-first is a coherent product position:**
-
-VS Code's markdown preview is embedded in an editor. GitHub renders markdown read-only. Markdown Viewer's value is being the best standalone read-only renderer — fast, lightweight, always open. Adding an editor pulls it toward competing with VS Code, which already wins that comparison.
-
-**Single-file keeps the security model simple:**
-
-Expanding to folder access requires recursive enumeration, more complex watcher state, and a broader trust model. v1 keeps the permission surface minimal — the frontend receives no direct `fs` permission, and Rust validates one file path at a time.
-
-**Offline-first respects the app's passive nature:**
-
-The app is typically opened alongside an editor. It should never show a spinner or network error. All rendering happens from local disk data.
-
-#### Consequences
-
-- The Tauri IPC surface in v1 does not need folder enumeration or network fetch commands
-- The single-tab window model is correct for v1 — one file, one window
-- Architecture decisions must not *prevent* editor/folder/remote features from being added in v2, but v1 does not implement them
-- Export items are documented as future scope — keep the renderer HTML clean for export; keep `@media print` styles in mind
-
-**Ruled out for v1:** ~~editor pane / split view~~ (later added — see [Editor and Split View](#editor-and-split-view)), folder sidebar, remote URL preview, PlantUML / Graphviz / D2 rendering
-
----
+**Consequences.** Keep root-scoped folder operations separate from document
+state. Prefer clean structured output that could support export later, without
+advertising export as implemented. Cloud collaboration, remote preview and tabs
+require explicit product/security decisions, not incidental dependency additions.
 
 ### Cross-platform Strategy
 
 **Date:** 2026-05-16 · **Status:** Accepted
 
-#### Context
+**Context.** macOS and Windows share the viewer workflow but differ in WebViews,
+native associations, file events, window behavior, accessibility and packaging.
 
-Markdown Viewer targets macOS and Windows. Some OS features have direct equivalents on both platforms; others exist only on one:
+**Decision.** Cross-platform baseline first. Explicitly labeled platform
+enhancements are additions, never replacements for baseline functionality.
 
-| Feature | macOS | Windows |
+| Feature | Shared baseline | Optional platform enhancement |
 |---|---|---|
-| File associations | `Info.plist` + `NSDocumentController` | Registry entries |
-| Window title proxy icon | `setRepresentedFilename` — Finder breadcrumb | No equivalent |
-| Recent files (OS level) | Dock "Recent Items" | Jump Lists (separate API) |
-| File preview | Quick Look (`QLPreviewingController`) | Preview Pane (`IPreviewHandler` COM) |
+| Window title | Native filename/dirty title | macOS represented-file proxy icon and Finder breadcrumb |
+| Recents | Guarded settings plus native app menu | Dock recent documents or Windows Jump Lists |
+| Associations | Tauri bundle configuration | Platform-specific shell integration beyond basic association |
+| Watching | `notify` with shared document/folder policy | Native event-sequence workarounds where necessary |
+| Accessibility | Semantic HTML, keyboard flow and ARIA | VoiceOver/NVDA acceptance on their respective platforms |
+| File previews | Core app remains usable without shell previews | Quick Look or Windows Preview Pane integration |
 
-A policy is needed so developers know what to implement, what to skip, and how to structure code that diverges by platform.
+**Rationale.** Empty Windows stubs for core behavior would quietly degrade one
+target. Design the common feature first; use `#[cfg(target_os = ...)]` only for
+genuinely platform-specific behavior. Quick Look can remain an explicitly
+macOS-only bonus rather than pretending to be a shared preview feature.
 
-#### Decision
-
-**Cross-platform baseline first. Platform enhancements are additive, explicitly labeled, and never block core functionality.**
-
-**Rules:**
-
-1. **Every user-visible feature has a cross-platform implementation.** It must work correctly on both platforms using only the shared Tauri API surface. This is the baseline that must be tested on both platforms.
-2. **Platform enhancements are additions, not replacements.** An enhancement improves the native experience on one platform but the feature works without it.
-3. **Platform-specific Rust code uses `#[cfg(target_os)]` and is clearly separated from cross-platform logic.** A `#[cfg(target_os = "macos")]` block must not contain logic the cross-platform path depends on.
-4. **Platform enhancements are documented with a `> Platform Enhancement (macOS/Windows):` callout**, making it easy to identify what is optional vs. required during implementation.
-5. **The test suites must pass on both shipped targets (macOS and Windows).** The TypeScript type-check, Vitest suite, and production build are platform-independent; `cargo clippy -D warnings` and `cargo test` should be run on each target (both use the OS-native WebView and need no extra system packages). There is **no CI pipeline today** — this is enforced manually before release, so a platform regression is only caught if the suites are actually run on that platform. Platform enhancement paths are tested only on their respective platforms.
-
-**In practice:**
-
-| Feature | Cross-platform baseline | Platform enhancement |
-|---|---|---|
-| Window title | `window.set_title("filename — Markdown Viewer")` | macOS: `set_represented_filename` for proxy icon (unimplemented.md) |
-| Recent files | Guarded `localStorage` plus Rust menu rebuild via `sync_recent_menu` | macOS: `NSDocumentController.noteNewRecentDocumentURL` (Dock integration) — post-v1 |
-| File association | `tauri.conf.json` `fileAssociations` → Tauri generates `Info.plist` + registry | None needed — Tauri handles both |
-| File watching | `notify` crate — FSEvents (macOS) + ReadDirectoryChangesW (Windows) | None — `notify` abstracts both |
-| Quick Look preview | Not applicable — macOS-exclusive | macOS only: `QLPreviewingController` extension |
-| Accessibility | Semantic HTML + ARIA (WebView, cross-platform) | macOS: VoiceOver; Windows: NVDA — same HTML works on both |
-
-**Out of scope for v1:** Windows Jump Lists, Windows Preview Pane handler, macOS `NSDocumentController` recent items integration
-
-#### Rationale
-
-Platform-specific code written without a cross-platform baseline becomes a maintenance trap. When the macOS developer adds `#[cfg(target_os = "macos")]` code and the Windows developer adds a stub `{}`, the stubs accumulate and the Windows experience quietly degrades. Requiring a cross-platform baseline forces the feature to be designed generically; the platform enhancement is then genuinely additive.
-
-Quick Look does not violate this rule because it is explicitly macOS-exclusive with no cross-platform equivalent — it is a platform-specific bonus feature, not a cross-platform feature with a macOS enhancement.
-
-#### Consequences
-
-- Shipped user-visible features have cross-platform implementations unless explicitly documented as platform-specific enhancements
-- Platform enhancement code in the Rust backend is always in `#[cfg]` blocks that compile to no-ops on other platforms
-- The Rust suite must be run on both macOS and Windows before broadening baseline platform behavior; there is no CI matrix today, so if one is added it should extend (not replace) this cross-platform coverage
-- macOS-only implementations of baseline viewer features without a Windows equivalent are ruled out
-
----
+**Consequences.** Run build/tests and native acceptance on both release targets.
+The gate runs locally on each OS (there is no CI server); a macOS pass cannot
+certify Windows.
+Do not infer minimum OS versions from historical framework defaults. Native
+enhancements must document fallback behavior and cannot block shared reading,
+editing or browsing.
 
 ### File-write IPC Design
 
-**Date:** 2026-05-16 · **Status:** Accepted
+**Date:** 2026-05-16 · **Status:** Accepted; full-document writes implemented
 
-#### Context
+**Context.** The original read-only app anticipated task checkbox writes, editor
+saves, diagram-block replacement and pasted images. These operations need
+reviewable validation rather than generic filesystem access.
 
-This decision was written while the app was read-only, to establish a write pattern that could grow feature by feature. The first envisaged write was task-list write-back (writing a single modified line back when a task checkbox is clicked); other candidates included full-file editor save, Mermaid live-edit (replace a ` ```mermaid ` block), and paste-image (write an image file to disk). The design needed to handle the task-write-back case cleanly and extend without redesign.
+**Decision.** One typed Rust command per operation, with explicit result/error
+handling. The frontend owns save/reload coordination; Rust owns filesystem I/O.
 
-The full-file save case has since shipped — see [Editor and Split View](#editor-and-split-view) — and validates the pattern: `write_file` (overwrite an existing `.md`) and `write_file_as` (Save As to a new path) are two independent typed commands, each with their own validation, exactly as anticipated below.
-
-#### Decision
-
-**Implement typed Rust backend commands for each write operation.** Start with `toggle_task` when task write-back is implemented. Future write operations get their own commands.
-
-**Design principles:**
-
-1. Commands are typed, not message-bag IPC — each command has an explicit Rust function signature, not a `{ type: 'write-line', ... }` dispatch
-2. The Rust backend owns all file I/O — the frontend sends a request; the backend reads, mutates, and writes the file atomically
-3. Write operations are targeted — `toggle_task` replaces one line; future `write_range` replaces a line range; future `write_file` replaces full content
-4. Error responses are explicit — commands return `Result<(), String>`; the frontend handles `Ok` and `Err` separately
-5. File watcher suppression is the frontend's responsibility — the frontend sets a `suppressNextReload` flag before calling a write command, so the resulting `file-changed` event does not trigger a visible re-render loop
-
-**Planned first command:**
-
-```rust
-#[tauri::command]
-async fn toggle_task(
-    file_path: String,
-    line_number: usize,  // 1-indexed, matching remark AST position.start.line
-    checked: bool,
-) -> Result<(), String> {
-    let canonical = canonical_markdown_path(&file_path)?;
-    let content = fs::read_to_string(&canonical).map_err(|_| "Failed to read file".to_string())?;
-    let mut lines: Vec<String> = content.lines().map(String::from).collect();
-    if let Some(line) = lines.get_mut(line_number - 1) {
-        if checked {
-            *line = line.replacen("- [ ]", "- [x]", 1).replacen("* [ ]", "* [x]", 1);
-        } else {
-            *line = line.replacen("- [x]", "- [ ]", 1).replacen("* [x]", "* [ ]", 1);
-        }
-    }
-    fs::write(&canonical, lines.join("\n")).map_err(|_| "Failed to write file".to_string())
-}
-```
-
-**Planned future commands:**
-
-| Command | Scope | Use case |
+| Operation | Status | Required contract |
 |---|---|---|
-| `toggle_task` | Single line replace | Task list write-back |
-| `write_range` | Line range replace | Mermaid block update |
-| `write_file` | Full file replace | Editor save — **implemented** (see [Editor and Split View](#editor-and-split-view)) |
-| `write_binary` | Write bytes to new path | Paste image |
+| `write_document` | Implemented | Require an access grant; validate an existing supported document, byte limit and expected content version |
+| `write_document_as` | Implemented | Require the one-shot native Save dialog target; validate parent/name/kind, reject unsuitable destinations, return adopted path and content version |
+| `toggle_task` | Proposed | Validate source position, expected task marker and file version before targeted mutation |
+| `write_range` | Proposed | Validate range and baseline before replacing a diagram/source region |
+| `write_binary` | Proposed | Restrict destination/type/size for explicit paste-image behavior |
 
-#### Rationale
+The earlier Markdown-only `read_file`/`write_file`/`write_file_as` commands were
+removed. They accepted any path from the webview, so they bypassed both the
+document validator and the access grants.
 
-**Why typed commands instead of a message-bag?**
+**Rationale.** Static command names and Rust argument types are easier to inspect
+than a generic `{type, path, payload}` message bag. Serialization/type checking
+does not authorize a path or establish that a write was user-approved; backend
+validation remains mandatory.
 
-A message-bag approach (`{ type: 'write-line', filePath, lineNumber, content }`) requires runtime dispatch on the `type` field, pushes type safety to runtime, makes exhaustiveness checking impossible, and produces a single large Rust function with `match type { ... }` branches. Tauri's `invoke()` model maps directly to individual Rust functions with static signatures validated at compile time.
+Read-modify-write is a clearer model for future targeted edits than seeking and
+overwriting bytes of a different length. It can reuse the save's content-version
+check, but still needs line-ending preservation and UTF-8 byte/character-position rules. The original
+illustrative line-toggle sketch was not an atomic/conflict-safe implementation.
 
-**Why does the frontend own suppression?**
-
-The backend does not know whether a given write was user-initiated (should suppress re-render) or external (should trigger re-render). The frontend has this context. Setting `suppressNextReload` before invoking the command and clearing it after the `file-changed` event fires keeps this logic where the context lives.
-
-**Why read-modify-write instead of seeking to a byte offset?**
-
-Markdown files are small (typically < 1 MB). Reading the full file, modifying one line, and writing it back takes ~1 ms. Seeking to a byte offset and writing in place risks corrupting the file if the replacement has a different byte length.
-
-#### Consequences
-
-- One Rust function per write operation type — no generic message dispatch
-- Write commands are exposed as typed Rust application commands; do not grant broad frontend `fs:write-files` unless a future design explicitly requires it
-- The frontend always sets `suppressNextReload` before any write command
-- Line numbers from the frontend are 1-indexed, matching remark's `position.start.line`
-- Future write operations extend this pattern — they do not replace it
-
----
+**Consequences.** Never grant broad frontend write access just to add one feature.
+Future source-line contracts should state 1-based versus 0-based indexing
+explicitly. Current frontend suppression is a one-second timestamp window, not
+a one-event flag. Saves replace the file atomically and ask before overwriting
+another program's changes, and a recovery journal keeps unsaved edits across a
+crash or forced quit (see [Editing and saving](#editing-and-saving)).
 
 ### Editor and Split View
 
-**Date:** 2026-07-05 · **Status:** Accepted (supersedes the "Viewer-only" row of [Product Scope](#product-scope-v1))
-
-#### Context
-
-Product Scope (v1) deferred an editor pane. The app is now extended with optional editing: the default is still view-only, but the user can switch a document into a split editor/preview view, make changes, and save them back to disk.
-
-#### Decision
-
-- **Default is view mode.** Editing is opt-in via **View → Edit Mode** (`CmdOrCtrl+E`), a `CheckMenuItem` that is disabled until a document is open.
-- **Split view.** Edit mode shows a CodeMirror editor (left) and the live preview (right), driven by the `#app.edit-mode` class (class-based toggle ADR). The preview updates as you type via a debounced (`LIVE_PREVIEW_MS`) call to the shared `renderPreview` (`ui/preview.ts`).
-- **Editor: CodeMirror 6.** Markdown language mode + line numbers via `basicSetup`, with `EditorView.lineWrapping` so long prose wraps to the pane width instead of scrolling horizontally. The wrapper (`ui/editor/editor.ts`) exposes a minimal text-in/text-out surface so `main.ts` never imports CodeMirror internals.
-- **Editor honours the app theme.** The editor *chrome* (background, gutters, caret, selection, active line) is a static `EditorView.theme` driven by the app's CSS variables (`--bg`, `--text`, `--text-muted`, `--border`), so it blends with the surrounding UI and re-themes automatically when `html.dark` toggles. The *syntax* highlight theme is swapped per mode through a `Compartment` — `@codemirror/theme-one-dark` for dark (layered before the app theme so the app background still wins), CodeMirror's default light highlight style for light.
-- **Explicit save.** **File → Save** (`CmdOrCtrl+S`) writes via the typed `write_file` command; there is no auto-save. Unsaved changes are tracked as `dirty` (editor text ≠ last-saved `sourceText`) and surfaced as a leading `•` in the window title. Save is enabled only when dirty (`sync_edit_menu`).
-- **Save As.** **File → Save As…** (`CmdOrCtrl+Shift+S`) writes the current document to a user-chosen path via the native save dialog (`save_file_dialog`, defaulting to the current file's folder and name) and the typed `write_file_as` command, then *adopts* the new path as the open document (base path, watcher, recents, title, history). Enabled whenever a document is open (`sync_doc_menu`), not just when dirty.
-- **Delete-while-dirty recovery.** If the open file is deleted/moved externally while there are unsaved edits, the `file-deleted` handler offers **Save As…** instead of silently dropping the in-memory content to the welcome view.
-- **Unsaved-changes guard.** Discarding edits (leaving edit mode, opening/closing a file, Back/Forward) prompts a confirm dialog. External `file-changed` events are ignored while `editMode && dirty` so a background change can't clobber unsaved work.
-- **Save/reload coordination.** The frontend owns reload suppression (per the File-write IPC Design ADR): a save sets a short `suppressReloadUntil` window so the watcher event the write triggers doesn't bounce back through the reload path and reset the editor.
-- **Scroll sync.** Editor and preview scroll proportionally; each live re-render realigns the preview to the editor's position. While typing, the editor is the scroll authority: replacing `#content` resets its `scrollTop` and fires a `scroll` event, so preview→editor sync is suppressed by an in-flight-render **depth counter** (not a boolean). A counter is required because rapid typing overlaps renders — the first to finish must not lift the guard while a later render's `#content` reset is still pending, or that stray `scrollTop = 0` event would drag the editor to the top. The guard is released one animation frame after the render resolves so the reset's coalesced scroll event is still ignored.
-
-#### Rationale
-
-- **CodeMirror over a textarea:** markdown syntax highlighting and line numbers materially improve the editing experience; CodeMirror 6 is pure ESM, runs in the WebView, and needs no eval (compatible with the existing CSP — its injected `<style>` tags are covered by the already-present `style-src 'unsafe-inline'`).
-- **Explicit save over auto-save:** writing to a user's file is destructive; an explicit action plus a dirty indicator avoids surprising disk writes and keeps the watcher/reload interaction simple.
-- **Reusing `renderPreview`:** the initial load and live editing share one render path, so the edited preview is byte-for-byte what a fresh open would produce.
-
-#### Consequences
-
-- No new frontend capability is granted — saving goes through typed Rust commands. `write_file` overwrites an existing `.md` (it reuses `canonical_markdown_path`); `write_file_as` is the only path that *creates* a file, and it applies its own guards (markdown-only extension with a `.md` default, a canonicalized parent directory, and the shared 50 MB cap). The native save dialog runs Rust-side (like `open_file_dialog`), so `capabilities/default.json` still grants the dialog plugin only `confirm`/`message`.
-- CodeMirror adds a bundled dependency (`codemirror`, `@codemirror/state`, `@codemirror/lang-markdown`, `@codemirror/theme-one-dark` as direct deps; the remaining `@codemirror/*` core packages come in transitively via `basicSetup`).
-- Edit mode is per-session UI state (not persisted); reopening the app starts in view mode.
-
----
-
-## Rendering Pipeline
-
-Every `loadFile` call flows through the same pipeline:
-
-```mermaid
-flowchart LR
-    A["File bytes\n(Rust read_file)"] --> B["remarkParse\nCommonMark AST"]
-    B --> C["remarkGfm\nGFM extensions"]
-    C --> D["remarkRehype\n(allowDangerousHtml)"]
-    D --> E["rehypeRaw\nmaterialize inline HTML"]
-    E --> F["rehypeExtractMermaid\nmark mermaid blocks"]
-    F --> G["rehypeResolveImages\nrewrite to markdownviewer://"]
-    G --> H["rehypeSlug\nheading id attrs"]
-    H --> I["rehypeSanitize\nremove dangerous HTML"]
-    I --> J["rehypeShiki\nsyntax highlighting"]
-    J --> K["rehypeStringify\nHTML string"]
-    K --> L["DOMPurify\ndefense-in-depth pass"]
-    L --> M["DOM insertion\n#content innerHTML"]
-    M --> N["renderMermaidBlocks\nSVG injection"]
-```
-
-**Why this order matters:**
-
-- `rehypeExtractMermaid` runs before `rehypeShiki` — Shiki skips `pre.mermaid-source` by design; the class is the signal
-- `rehypeResolveImages` rewrites renderer-approved relative `src` values to `markdownviewer://` before `rehypeSanitize`, which must allowlist that scheme in `protocols.src`
-- `rehypeSlug` runs before `rehypeSanitize` so generated `id` attributes survive — they're allow-listed on `h1`–`h6` only
-- `rehypeSanitize` runs before `rehypeShiki` — Shiki's `style=` output on `<span>/<pre>` is intentionally in the schema; it is not stripped post-hoc
-- Bundle remark plugins (if any) are inserted after `remarkGfm`; bundle rehype plugins after `rehypeSlug` and before `rehypeSanitize`, so anything a bundle emits is still sanitized (see [Plugin Bundle Architecture](#plugin-bundle-architecture))
-- A processor is built and `processor.freeze()`'d **per enabled-bundle set** and cached (`pipeline.ts`) — repeated renders are allocation-free in the plugin chain; toggling bundles builds (and caches) a new frozen processor rather than mutating one. Per-render state (`basePath`) is threaded through `VFile.data`
-
-**Threading — off the UI thread:**
-
-The pipeline is CPU-heavy (unified traversal + Shiki's WASM highlighter), so it runs in a dedicated **Web Worker** (`renderWorker.ts`) rather than on the UI thread. `main.ts` never imports `pipeline.ts` directly — it calls `renderClient.renderMarkdown(content, basePath)`, which:
-
-- reads the enabled bundles from `settings` (the worker can't touch `localStorage`) and posts `{ id, content, basePath, bundles }` to the worker, correlating the reply by `id`;
-- **falls back to synchronous, in-thread rendering** when `Worker` is undefined (e.g. a test runner) or the worker fails to construct / errors at runtime. Rendering is therefore always correct; the worker is a performance optimization, not a correctness dependency.
-
-Because the worker is emitted as a same-origin module chunk (`/assets/renderWorker-*.js`), the CSP `worker-src` allow-list includes `'self'` (alongside `blob:` for Mermaid's internal workers).
-
-**Plugin-level notes:**
-
-`rehypeExtractMermaid` is a HAST-level plugin (not a remark plugin) because the mdast-util-to-hast `applyData` path wraps rather than replaces the default code handler's `<pre>`, producing `<pre><pre><code>` double-nesting. Working at the HAST level after `remarkRehype` avoids this entirely.
-
-`rehypeResolveImages` resolves relative paths with a `startsWith(basePath)` traversal guard — images outside the open file's directory tree are stripped before the `markdownviewer://` request reaches Rust. Author-supplied URI schemes (`http:`, `https:`, `file:`, literal `markdownviewer:`, and similar) are rejected by the shared resolver. Both `decodeURIComponent` and OS-level `canonicalize` run on every local path to defeat double-encoded traversal attempts (`%252E%252E`).
-
----
-
-## Mermaid Rendering
-
-Mermaid blocks follow a separate path after DOM insertion:
-
-```mermaid
-flowchart LR
-    A["pre.mermaid-source\nin DOM"] --> B["mermaid.render(id, src)"]
-    B --> C["Raw SVG string"]
-    C --> D["sanitizeSvgFragment\ncustom DOM sanitizer"]
-    D --> E["DocumentFragment\nno script / on* / javascript: / data:"]
-    E --> F["figure.mermaid-diagram\nreplaces pre"]
-    F --> G["figure.dataset.mermaidSrc\nstores source for re-theme"]
-```
-
-**Why a custom SVG sanitizer instead of DOMPurify:**
-
-Mermaid v11 renders node labels as `<foreignObject><div><span>` inside SVG. DOMPurify's namespace validation strips HTML-namespace children (div, span, p) that are children of SVG-namespace `<foreignObject>` regardless of `ADD_TAGS` or `ADD_ATTR` — leaving every node box empty.
-
-The custom sanitizer in `svgSanitize.ts` (`sanitizeSvgFragment`):
-
-1. Parses via `new DOMParser().parseFromString(svg, 'text/html')` — an **inert** document (scripts never execute, no `<img>`/resource loads fire) that still uses the same HTML5 fragment-parsing algorithm as `innerHTML`, so `<foreignObject>` content-mode switching matches browser rendering. This deliberately avoids the `element.innerHTML = untrusted` sink (CodeQL "DOM text reinterpreted as HTML") that reassigning Mermaid output to a live element would introduce.
-2. Removes all `<script>/<iframe>/<object>/<embed>` elements in place
-3. Strips `on*` event-handler attributes, `javascript:`/`vbscript:` URL values, and non-image `data:` URI values (`data:image/...` is allowed; `data:text/html,...` is not)
-4. Imports the sanitized nodes into the live document (`document.importNode`) and returns them as a `DocumentFragment` without re-serializing
-
-`securityLevel: 'loose'` is required so Mermaid outputs inline SVG (the alternative wraps it in an iframe, breaking CSS theming). The custom sanitizer compensates for the reduced Mermaid-internal security.
-
----
-
-## Security Model
-
-### Path validation
-
-Every file path from untrusted sources (argv, deep links, drag-drop, frontend IPC) passes through `safe_markdown_path` (Rust, `main.rs`) or `canonical_markdown_path` (Rust, `commands/file.rs`) before any filesystem operation:
-
-1. `fs::canonicalize` — resolves symlinks and all `..` components at OS level; rejects non-existent paths
-2. `is_file()` check — rejects directories
-3. Extension check — only `.md` / `.markdown` accepted
-
-This ordering means a double-encoded traversal (`%252E%252E`) is still caught — the OS resolves it after URL decoding, before the extension check.
-
-### Local image serving (`markdownviewer://`)
-
-`file://` is never used for local images — it would allow untrusted markdown content to reference arbitrary local files. Instead, relative image paths are resolved by the renderer and then served through the `markdownviewer://` custom URI scheme handler (`protocol.rs`), which:
-
-- Calls `canonicalize` on every request path
-- Enforces an image-only extension allowlist (png, jpg, jpeg, gif, webp, svg, avif, bmp, tiff, ico)
-- Sets `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`
-- Returns 404 for missing or non-canonicalizable paths and 403 for non-files or disallowed file types
-
-Relative image `src` values in markdown are rewritten to `markdownviewer://{resolved-path}` by `rehypeResolveImages`. The rewrite includes a `startsWith(basePath)` traversal guard, rejects absolute paths and URI schemes, and deletes unresolved `src` values. Raw markdown cannot opt into the custom protocol by writing `markdownviewer://...`; only renderer-created custom-protocol URLs are expected to load.
-
-### Deep link validation
-
-Deep links arrive as `markdownviewer:///path/to/file.md` (3 slashes = empty authority). The `path_from_deep_link` function in `main.rs` rejects any URL where the path after `markdownviewer://` does not begin with `/`, preventing hostname injection (`markdownviewer://hostname/path`).
-
-### Link navigation
-
-All anchor clicks inside rendered content are handled by a single delegated listener in `links.ts` that **calls `preventDefault()` first, then decides what to do**. Defaulting to prevented is a hard requirement: a link the app does not explicitly route (a relative non-`.md` path, an absolute path, or a `mailto:`/`tel:`/`ftp:` scheme) would otherwise trigger the WebView's native navigation and replace `index.html`, tearing down the running single-page app. After prevention the listener routes exactly three cases:
-
-- **In-page anchors (`#fragment`)** scroll to the target heading. Because `rehype-sanitize` rewrites heading `id`s with its `user-content-` clobber-prefix (a heading slugged `details` renders as `id="user-content-details"`) while author-written hrefs keep the bare `#details`, the lookup tries the literal id, then the `user-content-`-prefixed id, then a matching `[name]`. Without this bridge every generated heading anchor would silently fail to scroll.
-- **Relative `.md` links** resolve through `resolveMdHref` (`resolvePath.ts`), which shares the exact same traversal-safe `resolveWithinBase` core as the image resolver — preventing navigation to arbitrary `.md` files via crafted links like `../../etc/passwd.md`.
-- **External `http(s)` links** are opened in the system browser via the `open_url` command.
-
-Every other href is inert: the click is swallowed and no action is taken.
-
-### Sanitization layers (defense-in-depth)
-
-1. **`rehypeSanitize`** — removes dangerous HTML from the remark/rehype AST before stringification (configured in `sanitize.ts`; uses HAST property names — `className`, not `class`)
-2. **DOMPurify** — final pass after `innerHTML` injection in `main.ts`, via `sanitizeHtml` (`purify.ts`), catching edge cases from `rehype-raw` or plugin interaction. Its `ALLOWED_URI_REGEXP` is the DOMPurify default **plus** the `markdownviewer` scheme: DOMPurify's default URI allow-list rejects unknown schemes, which would otherwise strip the `markdownviewer://` `src` on every local image (turning `<img src="markdownviewer://…">` into a src-less `<img>`). All other DOMPurify protections — including blocking `javascript:` and every other unknown scheme — are unchanged. Allowing the scheme here is safe because the Rust protocol handler canonicalizes the path and enforces an image-only extension allow-list before serving any bytes.
-3. **Custom SVG sanitizer** (`svgSanitize.ts`, `sanitizeSvgFragment`) — the sole sanitizer for Mermaid output (Mermaid runs `securityLevel:'loose'` and its SVG bypasses the DOMPurify HTML pass). It removes `<script>/<iframe>/<object>/<embed>` elements, strips `on*` handler attributes, and drops any attribute whose value resolves to a dangerous scheme (`javascript:`/`vbscript:`/non-image `data:`). The scheme test first strips C0 control chars, tabs, newlines, and whitespace, because browsers ignore those when resolving a URL scheme (`java\tscript:` and `\x01javascript:` both execute as `javascript:`) — so a crafted diagram label cannot smuggle a scheme past a naive prefix check.
-4. **Rust `canonical_markdown_path`** — re-validates every path from the frontend; the Rust backend never trusts the WebView
-5. **File-size cap** — `read_file` rejects any file over 50 MB (checked via `metadata()` before reading) so a pathological or accidentally-selected huge/binary `.md` cannot exhaust memory or freeze the UI when marshalled across IPC
-
-### CSP and capabilities
-
-The WebView's Content Security Policy (set in `tauri.conf.json`) prevents:
-- JavaScript `eval`/`new Function` and arbitrary inline scripts; the FOUC-prevention theme script is allowed by an exact SHA-256 hash. `script-src` includes `'wasm-unsafe-eval'` — the minimal directive required to compile the WebAssembly that Shiki's syntax highlighter (oniguruma) relies on. This permits **WebAssembly compilation only**; it does **not** re-enable JavaScript `eval`, so the anti-arbitrary-JS guarantee holds. Without it, the production WebView throws `CompileError: Refused to create a WebAssembly object …` and rendering fails (dev builds mask this because Tauri injects a permissive dev CSP with `unsafe-eval` for HMR).
-- External XHR/fetch/WebSocket connections from rendered markdown
-- Remote image/font beacons (`img-src` is limited to `self`, `markdownviewer:`, `data:`, and `blob:`; `font-src` is limited to `self` and `data:`)
-- `object` and `embed` elements
-
-The Tauri capability file (`app/capabilities/default.json`) explicitly grants only the minimum plugin surface: `core:default`, `deep-link:default`, `dialog:allow-confirm`, `dialog:allow-message`, and the two window-state permissions. No `fs`, `shell`, `store`, or dialog-open permissions are granted to the frontend — all file I/O and URL launching goes through typed Rust commands.
-
-### Hardening invariants for IPC commands
-
-The following invariants are enforced at every Rust boundary command and apply to any new command added under `commands/`:
-
-- **Generic error messages** — never propagate raw `io::Error` strings (or any error containing absolute paths or OS-specific text) back to the frontend. The frontend gets a stable, user-safe message; debug detail stays in `eprintln!`/logs only.
-- **Outbound URL strings are filtered before reaching the OS launcher.** `open_url` rejects URLs longer than 2048 chars, any URL containing ASCII control characters or whitespace, any scheme other than `http(s)`, and credentialed authorities such as `https://user@example.com`. This blocks CRLF / argument-injection vectors and deceptive credential-injection URLs before they reach legacy registered URL handlers.
-- **Path resolution always rejects the `basePath`-empty case.** Both the image-src resolver (`resolveImageSrc`) and the link-target resolver (`resolveMdHref`) delegate to the single `resolveWithinBase` core in `resolvePath.ts`, which rejects an empty base — with no anchor directory, traversal would otherwise resolve at filesystem root.
-- **Embedded NUL is rejected** in any frontend-supplied path before the OS sees it (decoded path containing `\0` short-circuits to a rejection). Some platforms otherwise truncate paths at the first NUL, defeating extension checks.
-- **State commits only after successful read.** `loadFile` no longer mutates `state.filePath`, navigation history, or Recent Files until `read_file` has returned content. A failed open cannot leave the app pointing at a non-existent file or push a phantom entry into history.
-
-### Dependency advisories
-
-Triage of scanner/Dependabot alerts. Version floors are pinned in `package.json` so a fresh `pnpm install` cannot resolve back to a vulnerable release.
-
-- **DOMPurify (npm)** — bumped to `^3.4.11`. The reported advisories all concern `IN_PLACE` mode, `setConfig()`/`clearConfig()`, custom hooks, Trusted Types, and `SAFE_FOR_TEMPLATES` — none of which this app uses (`sanitizeHtml` calls `DOMPurify.sanitize(html, { ALLOWED_URI_REGEXP })`: string in, string out, default mode). Upgraded anyway to clear the alerts and stay current.
-- **vite / launch-editor (npm, dev-only)** — vite bumped to `^8.1.2`, which resolves the `server.fs.deny` bypass and drops the vulnerable transitive `launch-editor`. Both are dev-server dependencies only; the shipped Tauri bundle contains no vite runtime.
-- **glib `VariantStrIter` unsoundness (Rust)** — **not applicable to shipped builds.** `glib` is a Linux-only transitive dependency (`tauri → gtk/tao/muda → glib`); `cargo tree -i glib` returns nothing for the macOS/Windows targets this project builds and ships, so the affected code is never compiled or linked. The fix lands in `glib 0.20+`, which is gated behind the gtk-rs `0.18` stack that Tauri pins — it cannot be bumped independently and will be picked up with a future Tauri upgrade.
-- **Mermaid SVG "DOM text reinterpreted as HTML" (CodeQL, `svgSanitize.ts`)** — resolved by parsing untrusted Mermaid output with `DOMParser.parseFromString(svg, 'text/html')` (an inert document) instead of assigning it to a live element's `innerHTML`; see [Mermaid Rendering](#mermaid-rendering).
-
----
-
-## IPC Command Reference
-
-All commands are defined under `app/src/commands/` (`file.rs`, `menu.rs`, `system.rs`) and registered in `main.rs`.
-
-**Frontend → Rust (invoke):**
-
-| Command | Parameters | Purpose |
-|---|---|---|
-| `read_file` | `path: String` | Read markdown file; validates path, returns content |
-| `write_file` | `path: String, content: String` | Save editor content back to an existing `.md` file; same path/extension/size guards as `read_file`; never creates new files (see [File-write IPC Design](#file-write-ipc-design)) |
-| `write_file_as` | `path: String, content: String` | Save As target write; creates a new markdown file (missing extension defaults to `.md`), validating a canonicalized parent directory and the 50 MB cap; returns the canonical path |
-| `watch_file` | `path: String` | Start FSEvents/ReadDirChanges watcher; emits `file-changed` or `file-deleted` |
-| `unwatch_file` | — | Stop the current watcher |
-| `set_window_title` | `filename: String` | Update title bar (`filename — Markdown Viewer`, or just `Markdown Viewer` if empty) |
-| `sync_nav_menu` | `canBack: bool, canForward: bool` | Enable/disable Back/Forward menu items |
-| `sync_doc_menu` | `hasFile: bool` | Enable/disable document-dependent menu items (Close, Save As, Find, Edit Mode, Table of Contents) |
-| `sync_theme_menu` | `preference: String` | Sync View → Theme checkmarks on startup |
-| `sync_toc_menu` | `visible: bool` | Sync View → Table of Contents checkmark on startup and after each toggle |
-| `sync_edit_menu` | `editMode: bool, dirty: bool` | Sync View → Edit Mode checkmark and enable File → Save only when there are unsaved changes |
-| `sync_recent_menu` | `paths: Vec<String>, current: Option<String>` | Rebuild Open Recent submenu; **must be async** — see [Async Menu Commands](#async-menu-commands) |
-| `open_file_dialog` | `start_dir: Option<String>` | Open native file picker from Rust, filtered to Markdown files, returning a canonical path on selection |
-| `save_file_dialog` | `start_dir: Option<String>, default_name: Option<String>` | Open the native save dialog from Rust (Markdown filter, optional start directory and suggested name); returns the chosen path (may not exist yet) or `None` on cancel |
-| `get_pending_open` | — | Pop the file path queued during cold launch (before WebView ready); returns `Option<String>` |
-| `open_url` | `url: String` | Open a credential-free `http(s)://` URL in the system browser; rejects other schemes and unsafe characters |
-
-**Rust → Frontend (emit):**
-
-| Event | Payload | Meaning |
-|---|---|---|
-| `file-changed` | `path: string` | Watched file was modified (or atomically replaced) |
-| `file-deleted` | `path: string` | Watched file was deleted or moved away |
-| `open-file` | `path: string` | Open a specific file from argv, deep link, Finder, or recent-file selection |
-| `menu-open-file` | — | File → Open File selected; frontend calls `open_file_dialog` with the current/last directory |
-| `close-file` | — | Close the current file |
-| `menu-save` | — | File → Save selected; frontend writes the editor content via `write_file` |
-| `menu-save-as` | — | File → Save As selected; frontend prompts via `save_file_dialog` then writes with `write_file_as` and adopts the new path |
-| `toggle-edit` | — | View → Edit Mode toggled; frontend enters/exits the split editor view |
-| `theme-set` | `'light' \| 'dark' \| 'system'` | Theme menu selection |
-| `nav-back` / `nav-forward` | — | Go menu Back/Forward |
-| `toc-toggle` | — | View → Table of Contents menu item clicked |
-| `find-in-doc` | — | Edit → Find in Document menu item clicked |
-| `open-recent-file` | `path: string` | User clicked a recent file entry in the native submenu |
-| `clear-recent` | — | User clicked "Clear Recent Files" |
-
-**IPC design note:** Each command has a static Rust function signature — parameter types are validated by the Tauri command macro at compile time. There is no generic message-dispatch pattern. See [File-write IPC Design](#file-write-ipc-design) for the rationale and the pattern for future write commands.
-
----
-
-## File Watching
-
-```mermaid
-flowchart TD
-    A["File saved by editor"] --> B{"Event kind?"}
-    B -->|"Modify(Name(_))\natomic rename"| C{"is_file() still true?"}
-    C -->|"yes — renamed over"| D["emit file-changed"]
-    C -->|"no — renamed away"| E["emit file-deleted"]
-    B -->|"Modify(_) or Create(_)"| D
-    B -->|"Remove(_)"| E
-```
-
-The `notify` crate provides FSEvents on macOS (zero polling latency, kernel-level) and ReadDirectoryChangesW on Windows. Atomic saves — the write-to-temp + rename pattern used by VS Code, Vim `writebackup`, and JetBrains IDEs — produce a `Modify(Name(_))` event. The `is_file()` check on the watched path distinguishes "renamed over" (new content, emit `file-changed`) from "renamed away" (file gone, emit `file-deleted`).
-
-Only one watcher is kept alive at a time in a `Mutex<Option<RecommendedWatcher>>` in `WatcherState`. Replacing it by storing a new watcher automatically drops (and stops) the previous one. The Mutex uses `unwrap_or_else(|p| p.into_inner())` for poison recovery rather than `.unwrap()`.
-
-### Debounced reload and scroll preservation
-
-The Rust watcher is deliberately "dumb" — it emits one `file-changed` event per filesystem event. Coalescing and scroll handling live on the frontend, next to the render:
-
-- **Debounced re-render.** `file-changed` is routed through a 300ms trailing-edge `debounce` (`ui/debounce.ts`, `RELOAD_DEBOUNCE_MS` in `main.ts`), so a burst of events during an atomic save (or a rapid sequence of saves) coalesces into a single `reloadCurrentFile` call with no blank intermediate states. Closing a file cancels any pending reload via the debounce handle's `cancel()`. Keeping the debounce in the frontend (rather than a Rust-side channel debounce) puts the coalescing next to the render and makes it trivially unit-testable (`ui/__tests__/debounce.test.ts`). A Rust-side debounce remains a possible future optimization to also suppress redundant IPC traffic, but is not required for no-flicker behavior.
-- **Scroll preservation.** `reloadCurrentFile` captures `#content.scrollTop` before the reload and restores it — clamped to the new `scrollHeight` — after the fresh render (including Mermaid) settles. Only the auto-reload path restores scroll: manual file opens still start at the top, and anchor clicks continue to use `scrollIntoView`. If the document shrinks below the previous offset, scroll clamps to the new bottom. A heading-anchor approach (find the visible heading before reload, scroll to it after) remains a possible follow-up for very large documents.
-
----
-
-## Theme System
-
-```mermaid
-flowchart LR
-    A["localStorage\ntheme"] -->|"system / light / dark"| B["Inline sync script\nin <head>"]
-    B -->|"adds html.dark if needed"| C["CSS renders\nno FOUC"]
-    D["OS appearance change"] --> E{"preference == 'system'?"}
-    E -->|"yes"| F["matchMedia listener\n→ update html.dark"]
-    E -->|"no"| G["suppressed"]
-    H["View → Theme menu"] --> I["Tauri emit theme-set"]
-    I --> J["applyThemePreference\n→ update html.dark + localStorage"]
-    F --> K["initMermaid(theme)"]
-    J --> K
-    K --> L["rerenderMermaidTheme\nSVG re-render in-place"]
-```
-
-**Code blocks:** Shiki emits `--shiki-light` / `--shiki-dark` CSS custom properties as inline `style` on every `<span>`. The active palette is selected by `html.dark` presence — zero JS re-render on theme change.
-
-**Mermaid diagrams:** SVGs must be fully re-rendered (not just re-styled) on theme change because SVG colors are baked in at render time. `figure.dataset.mermaidSrc` stores the original source for in-place re-render without re-reading the file.
-
-**FOUC prevention:** A synchronous inline `<script>` in `<head>` reads `localStorage['theme']` inside a `try` block and adds `html.dark` before any CSS loads — eliminating flash of unstyled content on startup. The CSP permits this script by exact SHA-256 hash rather than enabling arbitrary inline scripts.
-
-**Manual override:** Stored as `'light'` | `'dark'` | `'system'` in `localStorage['theme']` through the best-effort storage helper. OS preference changes fire `window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', ...)` only when the preference is `'system'`; manual overrides suppress OS events entirely.
-
-**Menu sync:** `sync_theme_menu` is called once on startup with the current localStorage value so native checkmarks reflect the persisted preference rather than always defaulting to "System".
-
----
-
-## Navigation History
-
-The history stack is an in-memory `string[]` in `main.ts`. Every new file open (not a back/forward/reload) calls `pushHistory(path)`, which truncates the forward stack before appending. A `navigatingHistory` flag suppresses the push during back/forward and auto-reload.
-
-The Go menu's Back/Forward items are enabled/disabled from the frontend via `sync_nav_menu` after each state change. In Tauri v2, `AppHandle::menu().get(id)` searches only root-level menu children (the top-level submenus). `nav-back` and `nav-forward` live inside the Go submenu — `sync_nav_menu` must iterate `menu.items()` → each `Submenu::items()` explicitly.
-
-Relative MD links are resolved using `resolveMdHref` in `ui/renderer/resolvePath.ts` (called from `links.ts`). It strips any `?query`/`#fragment`, then delegates to the shared `resolveWithinBase`, which normalizes `..` segments and checks `result.startsWith(base)` to reject traversal outside the open file's directory tree. The image-src resolver (`resolveImageSrc`) delegates to the **same** `resolveWithinBase` core, so link and image resolution can no longer drift apart — there is a single implementation to change, not two to keep in sync.
-
----
-
-## Table of Contents System
-
-The TOC panel (`#toc`) is created lazily and managed entirely in the frontend by `ui/events/toc.ts`. No Rust backend involvement is needed at render time, aside from syncing the native menu checkmark.
-
-**Build:** after every `loadFile`, `updateToc(contentEl)` queries the rendered DOM for all `h1`–`h6` elements inside `.markdown-body` and builds a list of `<a>` entries. Each entry is indented by `(level - 1) * 1rem`. Entries with empty text are skipped. If no headings are found, a "No headings found" placeholder is shown.
-
-**Scroll-spy:** `IntersectionObserver` watches each heading element with `rootMargin: '-10% 0px -85% 0px'`. This creates a narrow horizontal band near the top of the viewport. When a heading enters this zone, it is marked as the active TOC entry (only one active at a time). The observer is torn down and rebuilt on each `updateToc` call.
-
-**Toggle:** `toggleToc()` flips between `open` and `closed` in `localStorage['toc']` through the best-effort storage helper. Visibility is applied via `#toc.toc-visible { display: block }` — not the HTML `hidden` attribute. WKWebView's author stylesheet overrides the UA `[hidden] { display: none }` rule, making attribute-based hiding unreliable. The `#app.toc-open` class lets CSS adjust the document area so text does not sit under the floating panel.
-
-**No open document:** the TOC only applies to an open file. `initToc()` creates the panel hidden, and `clearToc()` (called on close) both empties and hides it, so the panel never lingers over the welcome screen. The **View → Table of Contents** menu item is likewise disabled (darkened) when no file is open — it is built disabled and enabled/disabled by `sync_doc_menu(hasFile)` alongside Close, Find, and Edit Mode. Once a file loads, `updateToc` applies the saved `open`/`closed` preference.
-
-**Menu sync:** `sync_toc_menu` is a sync Tauri command (safe because it calls `set_checked` on a single `CheckMenuItem` — a fast main-thread operation that does not require rebuilding the submenu tree).
-
----
-
-## In-document Search
-
-The search bar (`#search-bar`) is a floating overlay managed by `ui/events/search.ts`.
-
-**Open/close:** `openSearch()` adds the `.search-open` class to `#search-bar`, which shows the element (`display: flex`) and calls `focus()` on the input. `closeSearch()` removes the class, calls `instance.unmark()` to clear all highlights, and resets the match counter. Escape and click-outside both call `closeSearch()`. The `find-in-doc` Tauri event (from the Edit menu) calls `openSearch()`.
-
-**Highlighting:** a single shared `Mark` instance wraps the `.markdown-body` container. On every `input` event, `instance.unmark()` then `instance.mark(query, { caseSensitive: false, accuracy: 'partially', ... })`. The `done` callback receives the total match count for the "N of M" display. Mermaid `<figure>` elements are excluded via `mark.js`'s `exclude` option.
-
-**Navigation:** all `.mark` elements are collected after each `mark()` call. `currentIndex` tracks the active match. Next/previous wrap around. The active element gets class `mark-active` (distinct accent color); all others have the default `mark` style (lighter tint). `scrollIntoView({ behavior: 'smooth', block: 'center' })` ensures the active match is visible.
-
-**TOC interaction:** when `#search-bar` is visible, `#app.search-active` is toggled. The TOC CSS rule `#app.search-active #toc { top: 3.5rem }` shifts the panel down to prevent overlap with the search bar.
-
----
-
-## Recent Files
-
-Recent files are stored in `localStorage['recent']` as a JSON array of absolute file paths (MRU first). `ui/events/recent.ts` is the single owner of this data and reads/writes through the best-effort storage helper. Two caps apply: `MAX_STORED` (50) bounds the persisted list, while `MAX_DISPLAYED` (15) bounds how many entries are passed to the native "Open Recent" submenu.
-
-**Write path:** `addToRecent(path)` prepends the path, filters duplicates, trims to `MAX_STORED` (50), and saves. It runs only after `read_file` succeeds and markdown has rendered, so failed opens do not pollute the list.
-
-**Submenu rebuild:** `syncRecentMenu(currentPath)` calls the async `sync_recent_menu` Tauri command, passing the full list and the currently open path. The command:
-
-1. Filters out the current path and trims to 10 entries
-2. Increments a generation counter in `RecentPaths` state (generation is embedded in all IDs)
-3. Locates the "Open Recent" `Submenu` node via a two-level manual tree walk — `menu.get()` reliably finds `CheckMenuItem` nodes but not `Submenu` nodes in all Tauri v2 builds
-4. Removes existing items with a bounded loop (`for _ in 0..item_count { remove_at(0) }`) — an unbounded `while is_ok()` loop risks infinite execution if `remove_at` misbehaves on an empty menu
-5. Appends new items: recent entries get `rf-{gen}-{idx}` IDs and remain clickable; if there are no entries, a disabled `rfe-{gen}` placeholder is shown; the Clear button gets `rfc-{gen}`
-6. Stores the ordered path list in `RecentPaths` state for click-event dispatch
-
-**Click dispatch:** the `on_menu_event` handler matches `rf-{gen}-{idx}` patterns (not the `rfe-` placeholder), looks up `guard.0[idx]` in `RecentPaths`, and emits `open-recent-file` with the path. The frontend's listener calls `loadFile`; stale-path pruning stays inside `loadFile` so the user's Remove/Keep choice is honored consistently.
-
----
+**Date:** 2026-07-05 · **Status:** Accepted; supersedes the original viewer-only limit
+
+**Context.** Readers need quick corrections without leaving the app, while the
+default experience remains focused on reading.
+
+**Decision.** Wrap CodeMirror 6 behind `ui/editor/editor.ts`. Markdown editing
+shows editor and preview; plain text editing is full-width and literal.
+`main.ts` coordinates text/state without depending on CodeMirror internals.
+
+The editor provides line numbers, wrapping, Markdown language support when
+appropriate, and search. Theme/language compartments allow reconfiguration
+without rebuilding the entire editing session. App CSS tokens style editor
+chrome; the dark syntax theme is layered without overriding the app background.
+
+Use the same `renderPreview` path for loaded Markdown and live edits. Preview
+updates trail typing by 150 ms. Save is explicit and enabled when text differs
+from the loaded/saved baseline; Save As is available for any open document.
+Adopting a saved-as path updates base path, watcher, recents, title and history.
+
+**Rationale and alternatives.** A textarea is simpler but lacks the selected
+editing affordances. A full IDE is outside the product goal. CodeMirror runs
+locally without JavaScript eval; its generated styles are covered by the
+existing inline-style policy, which must remain a deliberate CSP trade-off.
+
+**Consequences.** Navigation/close/discard and native exit protect dirty buffers.
+External file changes do not replace dirty editor text. Delete recovery keeps
+the buffer when Save As is canceled or fails. Edits during an async save remain
+dirty after the saved snapshot is acknowledged.
+
+Scroll synchronization uses proportional positions and one-shot echo guards.
+While a live render resets preview scroll, an in-flight depth counter prevents
+that reset from pulling the editor to the top. A counter, unlike a boolean,
+handles overlapping renders; release is delayed by one animation frame.
+Edit mode is not persisted; only restoring kept unsaved edits reopens it.
 
 ### Class-based UI Toggle Pattern
 
-**Date:** 2026-05-17 · **Status:** Accepted
+**Date:** 2026-05-17 · **Status:** Accepted for layout-bearing app panels
 
-#### Context
+**Context.** Author CSS declaring `display: flex/block` can override the browser's
+user-agent `[hidden]` rule. The app encountered this with its WebView panels.
+This is a CSS-cascade interaction, not a universal WKWebView-only rule.
 
-Several UI elements need to be shown or hidden: the search bar, the TOC panel, the drag-drop overlay. The natural HTML approach is the `hidden` attribute, which the UA stylesheet sets to `display: none`.
-
-#### Problem
-
-WKWebView (macOS) applies the app's author stylesheet *after* the UA stylesheet. If the author stylesheet sets `display: flex` or `display: block` on `#search-bar`, that rule wins over `[hidden] { display: none }` even when the `hidden` attribute is present — the element stays visible.
-
-#### Decision
-
-**Never use the `hidden` attribute for toggleable elements.** Instead:
-
-- Default the element to `display: none` in the author stylesheet
-- Show it by adding a specific class that overrides to the correct display value
+**Decision.** Default app panels to hidden in author CSS and expose semantic
+state classes: `.search-open`, `.toc-visible`, `#app.has-file`,
+`.edit-mode`, `.has-folder` and explorer overlay/visibility classes.
 
 ```css
-/* Search bar */
 #search-bar { display: none; }
 #search-bar.search-open { display: flex; }
-
-/* TOC panel */
-#toc { display: none; position: fixed; … }
-#toc.toc-visible { display: block; }
-
-/* Drag-drop overlay */
-#drop-overlay { display: none; }
-#drop-overlay.drag-active { display: flex; }
-
-/* Document vs. welcome view — keyed off an #app context class rather than the
-   hidden attribute, so the two never rely on UA [hidden] behavior. */
 #content { display: none; }
 #app.has-file #content { display: block; }
-#welcome { display: flex; }
-#app.has-file #welcome { display: none; }
 ```
 
-The document (`#content`) and welcome (`#welcome`) panes also follow this pattern via the `#app.has-file` context class (toggled by `showDocument`/`showWelcomeView` in `ui/dom.ts`) — they previously used the `hidden` attribute, which is exactly the WKWebView pitfall this ADR warns against.
+**Rationale.** State is visible in the selector and can coordinate sibling layout
+without JS geometry calculations. This avoids mixing UA visibility assumptions
+with author layout declarations.
 
-#### Consequences
-
-- All new toggleable elements must follow this pattern — no `hidden` attribute for show/hide
-- The class name documents the semantic state (`search-open`, `toc-visible`, `drag-active`) rather than just a structural concept
-- CSS transitions can be applied to the class selector without fighting UA rules
-- `#app`-level context classes (`.search-active`, `.toc-open`) enable sibling/parent CSS adjustments without JavaScript layout calculations
-
----
+**Consequences.** Follow the existing class pattern for new layout panels and
+test their closed/welcome states. Some ordinary controls currently use `hidden`;
+do not falsely claim the attribute is absent everywhere. Hiding also needs
+keyboard/focus/accessibility handling, not only a visual CSS rule.
 
 ### Async Menu Commands
 
 **Date:** 2026-05-17 · **Status:** Accepted
 
-#### Context
+**Context.** Recent-menu rebuilding creates/removes native items and dispatches
+work to the main thread. Blocking that thread while waiting for dispatched work
+can deadlock.
 
-`sync_recent_menu` needs to rebuild the native "Open Recent" submenu dynamically: remove all existing items, create new `MenuItem` objects, and append them. It was initially written as a synchronous Tauri command.
+**Decision.** Keep menu reconstruction such as `sync_recent_menu` async; native
+picker commands and the `access::confirm` prompt use async dispatch/channel
+handoff as well. Existing small
+enable/check/title commands remain simple where supported by the API.
 
-#### Problem
+**Rationale.** Avoid blocking the thread required to complete the operation.
+The underlying dispatch behavior, not an arbitrary number of menu calls,
+determines safety. Do not assume every method is safe synchronously just because
+only one item is touched, or that `async` alone makes blocking filesystem work
+nonblocking.
 
-All Tauri menu APIs (`remove_at`, `append`, `MenuItem::with_id`, `PredefinedMenuItem::separator`) internally dispatch to the main thread using `run_main_thread!`. Synchronous Tauri commands execute *on* the main thread. The result is an immediate deadlock: the command is waiting for main-thread operations that are waiting for the command to release the main thread.
+**Consequences.** Use `spawn_blocking` for blocking filesystem work, keep
+main-thread dispatch and waiting separate, and exercise dynamic menus/pickers
+in native acceptance. Recent-menu removal uses a bounded item count, not an
+unbounded retry-until-error loop. Overlapping `sync_recent_menu` calls are
+serialized by a rebuild lock that is never taken on the main thread; the menu
+click handler takes only the short-lived path lock, so a rebuild waiting on the
+main thread can never block it.
 
-#### Decision
+### Native Open Recent and Maintenance menus
 
-**Any Tauri command that calls multiple menu API operations must be `async`.** Async Tauri commands run on a tokio thread pool, allowing main-thread dispatches to complete normally.
+**Date:** 2026-12-11 · **Status:** Accepted; supersedes the explorer's Recent
+folders dropdown
 
-```rust
-// WRONG — sync command calling menu APIs deadlocks
-#[tauri::command]
-pub fn sync_recent_menu(app: tauri::AppHandle, ...) -> Result<(), String> { ... }
+**Context.** Recent files lived in File → Open Recent, while recent folders
+were a dropdown inside the explorer. Folders were therefore split from files,
+had a separate clear action, and Close Folder had no shortcut. Clearing
+caches or grants meant deleting app-data folders by hand, which is
+error-prone and can touch other apps' data.
 
-// CORRECT — async command runs on tokio thread pool
-#[tauri::command]
-pub async fn sync_recent_menu(app: tauri::AppHandle, ...) -> Result<(), String> { ... }
+**Decision.** List files and folders in one File → Open Recent submenu (ten
+files, five folders, headings when both appear, one Clear Recent Items). An
+item is listed the moment it opens successfully, including the document and
+folder open now, as in other desktop apps.
+Give Close Folder Cmd/Ctrl+Shift+W, the conventional "close the container"
+companion to Cmd/Ctrl+W. Add a Maintenance submenu with four bounded actions:
+Clear Recent Items, Reset Preferences…, Forget Granted Locations… and Reset All
+App Data…. On macOS it sits in the app menu, where app-wide settings live; on
+Windows and Linux at the end of the File menu, which has no app menu.
+
+**Rationale and alternatives.** One native menu is keyboard- and screen-reader
+accessible on every platform and keeps the toolbar uncluttered. Keeping the
+dropdown alongside the menu was rejected as two places for one concept. A single "Clear
+caches and settings" action was rejected: users usually want one of the
+narrower resets, and a one-shot wipe would also close their work. A settings
+window was rejected as heavier than four menu items.
+
+**Consequences.**
+
+- Clear Recent Items removes only convenience data and runs without
+  confirmation, like the platform's own Clear Menu; the other three confirm
+  first.
+- Forget Granted Locations… keeps the open document (saving requires its grant),
+  the open folder, and session denials, so it can only remove access.
+- Reset All App Data keeps window bounds — they are not personal and resetting
+  them only moves the window — and does not clear the WebView's HTTP cache,
+  because local images are served `Cache-Control: no-store` and bundled UI
+  assets contain no user data.
+- Recent-menu rebuilds grow by one heading pair; the stale-id and async rules in
+  [Async Menu Commands](#async-menu-commands) still apply.
+- `settings.ts` alone sets how many files and folders are kept, and the menu
+  shows them all; Rust only rejects an oversized list (more than 100 paths).
+- Close File and Close Folder sit together at the end of the File menu's main
+  group, so both close actions are found in one place.
+
+### Heading-anchored reading positions
+
+**Date:** 2026-12-11 · **Status:** Accepted
+
+**Context.** Documents opened at the top even when returning with Back or after
+a restart. Before that, a bug carried one document's scroll offset into the
+next, so simply keeping the previous offset was not an option.
+
+**Decision.** Remember a position for each of the last 100 documents. In the
+preview, store the last heading at or above the top of the pane plus the pixel
+offset below it, with the scroll ratio as a fallback. In the editor, store the
+first visible line and cursor as character offsets. Capture when scrolling
+settles and when leaving, closing or quitting; restore only when a different
+document is loaded, never on reload.
+
+**Rationale and alternatives.** Images, diagrams and code blocks often render
+at a different height on the next visit, which shifts a raw pixel offset; a
+heading moves with its content. A ratio alone drifts the same way in long
+documents. Storing positions in Rust was rejected: they are UI state, already
+covered by the guarded `settings.ts` store, and need no file access.
+
+**Consequences.** Positions are hints: a renamed heading or edits above it move
+the restore point, and values are clamped to the current document. They are
+path-based and unencrypted, and Clear Recent Items removes them.
+
+## Runtime surface and capabilities
+
+Custom application commands are registered in `app/src/main.rs`. Tauri's plugin
+capabilities do not automatically authorize arbitrary application paths: each
+filesystem command owns its validation.
+
+### Current Rust dependencies and Tauri plugins
+
+| Dependency | Role / permission boundary |
+|---|---|
+| `tauri` | WebView host, custom commands/protocol, menus, state and events |
+| `tauri-plugin-dialog` | Rust-side file/folder/save pickers and access confirmations; frontend confirm/message only |
+| `tauri-plugin-window-state` | Native size/position persistence |
+| `tauri-plugin-single-instance` | Forward additional CLI opens to the running app |
+| `tauri-plugin-deep-link` | Receive registered URLs, then apply application validation and confirmation |
+| `notify` | Separate active-document and folder watchers |
+| `serde`, `serde_json` | Typed IPC serialization, native deep-link payload decoding and the access-grant store |
+| `mime_guess`, `urlencoding` | Image protocol MIME selection; image and deep-link URL-path decoding |
+| `open` | System-browser opening behind outbound URL validation |
+
+**Off-screen window guard.** Window-state restoration is followed by
+`ensure_window_on_screen` in `main.rs`. It validates restored position/size
+against the current monitor, falling back to the primary monitor, and clamps
+coordinates into its bounds. This protects against monitor removal and the
+title-bar-offset drift previously observed on macOS. Already valid bounds stay
+unchanged. This is application-side clamping, not a promise that the plugin
+auto-centers every invalid window.
+
+### Capability file
+
+`app/capabilities/default.json` applies to the `main` window and currently grants
+`core:default`, `deep-link:default`, the two restore/save window-state
+permissions, and `dialog:allow-confirm` / `dialog:allow-message`. There are no
+fs, shell, store or frontend dialog-open grants. Native pickers remain Rust-side.
+
+Application command registration and path authorization are distinct from
+plugin capabilities. Do not label every custom command "capability-gated" as if
+the capability file supplied document/root authorization automatically; path
+authorization comes from [access grants](#access-grants) and folder sessions.
+
+### Future plugin candidates
+
+These are design options, not unused dependencies to preinstall:
+
+| Candidate | Possible use | Prerequisite |
+|---|---|---|
+| fs plugin | A future direct frontend filesystem use case | Prefer narrow Rust operations; justify any broader grant |
+| store plugin | More structured preferences | Demonstrate why the current typed settings façade is insufficient |
+| shell plugin | Open-in-editor / file-manager integration | Define allowed operations; do not broaden `open_url` implicitly |
+| global-shortcut plugin | A genuinely system-wide shortcut | Current menu/keyboard shortcuts are window-scoped |
+| updater plugin | Automatic updates | Signing, distribution, update-origin and rollback decisions |
+| notification plugin | Native notifications | A specified feedback UX; ordinary in-app status needs no OS notification permission |
+
+### Dependency roles
+
+Runtime Rust crates implement Tauri/plugins, serialization, watching, MIME/path
+decoding and browser opening. `tauri-build`, `resvg`, `ico`, and `icns` are build
+dependencies; `tempfile` is test-only. Node runtime dependencies are bundled UI
+libraries; TypeScript, Vite, Vitest, DOM test environments, types and the Tauri CLI
+are development dependencies. Keep direct declarations for direct imports even
+when another dependency also happens to bring them transitively.
+
+Both lockfiles are committed. `pnpm-lock.yaml` may contain separate package-manager
+and application documents; do not hand-delete platform artifacts or rewrite it
+with a parser that assumes one document.
+
+## IPC command reference
+
+Parameters below use frontend `invoke` argument names (camelCase); Rust
+implementations use snake_case. Tauri injects handles/window/state arguments.
+Frontend interfaces and serialized Rust structs must stay aligned.
+
+### Frontend to Rust
+
+| Command | Frontend arguments | Result / purpose |
+|---|---|---|
+| `read_document` | `path`, optional `folderId` | Canonical `path`, `kind`, `text` and content `version`. With a session: validate the current root. Without one: needs a grant, a Markdown file in the current document's directory, or native confirmation |
+| `write_document` | `path`, `content`, optional `expectedVersion` | Save an existing granted document by atomic replacement; refuse if the file no longer holds `expectedVersion`; return the new version |
+| `write_document_as` | `path`, `content`, `kind` | Save to the exact one-shot target from `save_file_dialog` by atomic replacement; return adopted `path` and `version` |
+| `save_recovery` | `path`, `version`, `text` | Replace the unsaved-edits journal in the app data directory; text up to 50 MiB |
+| `read_recovery` | — | Kept `path`, `version` and `text`, or `null`; a journal that cannot be read is deleted |
+| `clear_recovery` | — | Delete the journal |
+| `open_folder` | `path` | Root `id`, canonical `path`, optional `watchError`; unfamiliar folders need native confirmation |
+| `list_directory` | `id`, `path`, `offset` | `entries`, `nextOffset`, optional `watchError` |
+| `close_folder` | — | Cancel search and release root/watch session |
+| `search_folder` | `id`, `request`, `query` | Matching `entries`, `truncated`, `warnings` |
+| `cancel_folder_search` | `id`, `request` | Advance cancellation token for that session |
+| `classify_drop` | `paths` | First supported file/directory candidate, or null. Paths must match the latest native drag; a completed drop grants the candidate. Rejects over 100 paths |
+| `watch_file` / `unwatch_file` | `path` / — | Replace / stop the active-document watcher; `watch_file` requires a grant |
+| `open_file_dialog` | optional `startDir` | Canonical picked file (granted) or null; Markdown/Text/All Files filters |
+| `open_folder_dialog` | optional `startDir` | Canonical picked directory (granted) or null |
+| `save_file_dialog` | optional `startDir`, `defaultName`, `kind` | Chosen destination or null; recorded as the next Save As target, and write validation still follows |
+| `set_window_title` | `filename` | Set filename/dirty title, or application title when empty |
+| `sync_nav_menu` | `canBack`, `canForward` | Update Back/Forward enablement |
+| `sync_doc_menu` | `hasFile`, optional `isMarkdown` | Document actions; TOC enabled for Markdown only |
+| `sync_folder_menu` | `hasFolder` | Close Folder / Explorer action enablement |
+| `sync_edit_menu` | `editMode`, `dirty` | Edit checkmark, Save enablement, native dirty mirror |
+| `sync_theme_menu` / `sync_toc_menu` | `preference` / `visible` | Persisted UI state reflected in menu checkmarks |
+| `sync_recent_menu` | `files`, `folders` | Async File → Open Recent rebuild from the stored lists (ten files, five folders, open items included); more than 100 paths is an error |
+| `forget_access_grants` | `keepDocument` | Forget persisted grants except the open folder and, when `keepDocument`, the current document; session denials are kept. Can only remove access |
+| `get_pending_open` | — | Take-once cold-launch path or null |
+| `open_url` | `url` | Validated HTTP(S) system-browser launch |
+| `exit_application` | — | Complete a frontend-confirmed native exit |
+
+A declined confirmation returns the error text `Access was not granted`. The
+frontend's `isAccessDeclined` treats it as a silent cancel rather than an open
+failure.
+
+Folder entries expose `name`, alias `path`, `kind`, disabled `reason`,
+`targetPath`, and `isSymlink`. Kinds are directory/Markdown/text/unsupported.
+The shared read result, rather than a stale listing, determines actual content
+kind when opening.
+
+### Rust to frontend
+
+| Event | Payload | Meaning |
+|---|---|---|
+| `open-file` | document path | Native/CLI/confirmed deep-link open (already granted); use shared dirty guard |
+| `menu-open-file` | — | Frontend supplies current/last location to native picker |
+| `open-folder`, `close-folder`, `explorer-toggle` | — | Independent browsing actions |
+| `close-file` | — | Guarded document close |
+| `menu-save`, `menu-save-as`, `toggle-edit` | — | Shared document editing actions |
+| `file-changed`, `file-deleted` | watched canonical path | Ignore if it is not the active document |
+| `folder-changed`, `folder-watch-error` | session ID | Refresh/report only for the current root |
+| `theme-set` | `system` / `light` / `dark` | Manual theme selection |
+| `nav-back`, `nav-forward`, `toc-toggle`, `find-in-doc` | — | Native navigation/view actions |
+| `open-recent-file` | document path | Same guarded open as other interactive entry points |
+| `open-recent-folder` | folder path | `open_folder`, which asks first if the folder is not granted |
+| `clear-recent` | — | Clear recent files, recent folders and reading positions; rebuild the menu |
+| `reset-preferences`, `forget-grants`, `reset-app-data` | — | [Maintenance](#maintenance) actions; the frontend confirms first |
+| `request-exit` | — | Resolve dirty-state confirmation before native exit |
+
+Native drag events are consumed separately by `events/drag.ts`; metadata
+classification is not an extension-only filename guess. Rust records the same
+native drag paths in `AccessState` before the frontend can call
+`classify_drop`. Session IDs, render
+tokens and document generations reject obsolete asynchronous results; an event
+being well-typed does not make it current.
+
+## Security model
+
+### Trust boundaries
+
+Markdown/text bytes, filenames, persisted settings, deep links, filesystem events,
+and SVG output are untrusted. So is any path the webview sends: rendered content
+runs in the same webview as the app code, so a path in an IPC call is not proof
+that the user chose it. Rust runs as the current OS user; this application
+is not a privilege boundary against another process using that same account.
+
+- No frontend filesystem or shell plugin permission.
+- Native pickers and narrow typed commands rather than generic file dispatch.
+- Rust-held [access grants](#access-grants) decide which paths commands may
+  read, write, watch or list.
+- Bounded content reads, regular-file/type checks, and explicit error responses.
+- Explorer root containment and cycle checks on open, not only enumeration.
+- `textContent` for plain text and error labels; no untrusted HTML interpolation.
+- Prevent default navigation before routing content links, and cancel any
+  non-app navigation natively. HTTP(S) browser launch rejects credentials,
+  controls, whitespace, and excessive URL length.
+
+```mermaid
+flowchart LR
+    subgraph Untrusted["Untrusted input"]
+        Content["Markdown, HTML and SVG"]
+        Links["Deep links"]
+        IPCPaths["Paths in IPC calls"]
+    end
+    subgraph Trusted["Trusted native sources"]
+        Pickers["Native pickers"]
+        OSOpen["Finder / Explorer / CLI"]
+        Drops["Native drag and drop"]
+    end
+    Content --> Sanitizers["Sanitizers and CSP"]
+    Content --> NavGuard["Navigation guard"]
+    Links --> Confirm["Native confirmation"]
+    IPCPaths --> Grants{"Access grant?"}
+    Pickers --> Store["Grant store"]
+    OSOpen --> Store
+    Drops --> Store
+    Confirm --> Store
+    Store --> Grants
+    Grants -->|Yes| FS["Filesystem command"]
+    Grants -->|No| Confirm
 ```
 
-Simpler commands like `sync_theme_menu` (which calls `set_checked` on pre-existing items) remain synchronous because they only issue a single fast dispatch.
+### Access grants
 
-#### Consequences
+`app/src/access.rs` owns `AccessState`. It records which documents and folders
+the user has chosen, so commands act on those paths and not on whatever the
+webview asks for.
 
-- All future commands that create, remove, or reorder menu items must be `async`
-- Commands that only read menu state or call `set_enabled`/`set_checked` on a single known item may remain synchronous
-- This pattern must be documented in code review guidelines — the deadlock is silent and platform-specific (only manifests when the main thread is the command executor)
+**How a path becomes granted.** Only native flows create grants: the Open
+File/Open Folder pickers, Finder or Explorer opens, single-instance CLI
+forwarding, a completed native drop, a confirmed deep link, a confirmed
+"Open File?"/"Open Folder?" prompt, a successful document read and Save As.
+Grants are stored as canonical paths in `access-grants.json` in the app data
+directory: up to 500 documents and 100 folders, most recent first. A missing or
+corrupt store starts empty, which only means the user sees confirmations again.
+
+**Decisions.** For a standalone document read, `document_decision` returns:
+
+| Condition | Decision |
+|---|---|
+| Document is granted | Allow |
+| Markdown file lexically inside the current document's directory (a relative link) | Allow |
+| User already declined this path in this session | Deny |
+| Anything else | Ask with a native "Open File?" confirmation |
+
+`open_folder` follows the same allow / deny / ask pattern for folders. Reads
+through an explorer session use the folder session's root checks instead.
+Only one confirmation shows at a time (`begin_prompt`); a request that arrives
+while one is open is declined. Declining records the
+path as denied for the session and returns `Access was not granted`, which the
+frontend treats as a silent cancel.
+
+**Session scope.** Each read gets a sequence number from `begin_read`. Only the
+newest read may set the current document, and that document's directory becomes
+the scope for the [image protocol](#local-image-serving). Without this, a slower
+superseded read could widen the image scope to a document the frontend had
+already discarded. Save As updates the scope unconditionally.
+
+**Writes, watches and drops.** `write_document` and `watch_file` need a grant.
+`save_file_dialog` records the chosen destination, and `write_document_as`
+accepts only that exact path, once. `main.rs` records native drag
+enter/drop/leave paths before the frontend sees the event, and `classify_drop`
+rejects paths that do not match the latest native drag.
+
+**Trade-offs.**
+
+- Recent files and session restore depend on persisted grants. Paths that were
+  recent before grants existed prompt once after upgrading.
+- Native Recent-menu clicks do not create grants, because the menu entries
+  originate in the webview.
+- Grants are local, unencrypted path lists. **Maintenance → Forget Granted
+  Locations…** removes them all except the open document and folder; there is
+  no UI to review or revoke individual paths, and Clear Recent Items does not
+  revoke them (see the [backlog](backlog.md#release-validation-and-reliability)).
+- Forgetting keeps the open document's grant because `write_document` and
+  `watch_file` require one, and keeps the open folder so the explorer keeps
+  working. It keeps session denials, so content cannot re-prompt for a path the
+  user already declined. Because it only removes access, the command is safe
+  to expose to the webview.
+- This is an application policy, not an OS sandbox. A grant is checked by path,
+  so it does not remove concurrent rename/symlink races.
+
+### Sanitization and CSP
+
+Markdown HTML is sanitized at AST and DOM boundaries. Mermaid output is sanitized
+again as SVG. Do not rely on CSP as a replacement for sanitization or enable
+document-controlled executable scripts.
+
+1. **`rehype-sanitize`** (`sanitize.ts`) cleans the HAST before stringification.
+   Its schema uses HAST property names (`className`, not `class`).
+2. **DOMPurify** (`purify.ts`) runs on the final HTML string before insertion,
+   in default string-in/string-out mode with only a custom `ALLOWED_URI_REGEXP`
+   (no `IN_PLACE`, config mutation, hooks, Trusted Types or
+   `SAFE_FOR_TEMPLATES`). The regexp is DOMPurify's default plus the
+   `markdownviewer` scheme: the default list rejects unknown schemes and would
+   strip every renderer-generated local image `src` on macOS. (The Windows form
+   `http://markdownviewer.localhost` is already allowed.) `javascript:` and
+   other unknown schemes remain blocked.
+3. **SVG sanitizer** (`svgSanitize.ts`) is the only sanitizer for Mermaid output.
+   Before testing a URL scheme it removes C0 controls, whitespace and DEL, because
+   browsers ignore them when resolving schemes: `java\tscript:` and
+   `\x01javascript:` both execute as `javascript:`, so a naive prefix check could
+   be bypassed by a crafted diagram label. Anchors keep only `#fragment`
+   targets, including the `xlink:href` form Mermaid emits.
+
+The production CSP (`app/tauri.conf.json`) allows scripts only from the app and
+the hashed theme bootstrap. It includes `wasm-unsafe-eval` for Shiki WASM
+without JavaScript eval. Scripts and workers no longer allow `blob:`: the render
+worker and Mermaid's ELK layout both load from bundled `/assets/` files.
+`img-src` allows the app, `markdownviewer:`, `http://markdownviewer.localhost`
+(Windows), `data:` and `blob:`. `connect-src` is limited to Tauri IPC.
+`object-src 'none'`, `frame-ancestors 'none'`, `base-uri 'self'` and
+`form-action 'none'` block plugins, framing, base-URL changes and form
+submission. Styles allow inline declarations for rendering/editor libraries.
+Any CSP change must be reviewed together with rendering and protocol behavior;
+development-server behavior is not proof of production CSP compatibility. For
+example, without `wasm-unsafe-eval` the production WebView throws
+`CompileError: Refused to create a WebAssembly object` and highlighting fails,
+while `pnpm dev` hides the problem because Tauri injects a permissive development
+CSP.
+
+The capability file grants core/deep-link/window-state operations and dialog
+confirm/message, but no broad fs, shell, or frontend file-picker permission.
+
+### Local image serving
+
+`file://` is never used for document images: it would let untrusted Markdown
+reference arbitrary local files. The frontend resolves supported relative image
+paths and strips unsupported schemes. `localImageUrl` then builds the same URL
+form as Tauri's `convertFileSrc`: `markdownviewer://localhost/<encoded path>` on
+macOS/Linux, `http://markdownviewer.localhost/<encoded path>` on Windows.
+Because author-written absolute paths and URI schemes, including
+`markdownviewer://`, are rejected by the resolver, raw Markdown cannot opt into
+the custom protocol; only renderer-created URLs are expected to load.
+
+> **Fixed bug.** Earlier builds requested `markdownviewer:///abs/path`. wry turns
+> each request into an `http::Request`, and the `http` crate rejects a URI with
+> an empty authority, so wry answered 404 before the handler ran. Local images
+> therefore never loaded on macOS. The `localhost` host fixes this.
+
+`protocol::respond` checks each request in this order:
+
+```mermaid
+flowchart TD
+    Req["Image request"] --> Dest{"Sec-Fetch-Dest is a document or frame?"}
+    Dest -->|Yes| FB["403"]
+    Dest -->|No| Decode{"Percent-decodes?"}
+    Decode -->|No| NF["404"]
+    Decode -->|Yes| Scope{"Lexically inside the current document's directory?"}
+    Scope -->|No, or no document open| FB
+    Scope -->|Yes| Canon{"Canonicalizes?"}
+    Canon -->|No| NF
+    Canon -->|Yes| Kind{"Regular file with an image extension?"}
+    Kind -->|No| FB
+    Kind -->|Yes| OK["200 with MIME type"]
+```
+
+Every response, including errors, carries
+`Content-Security-Policy: default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox`,
+`X-Content-Type-Options: nosniff` and `Cache-Control: no-store`. The `sandbox`
+directive without `allow-scripts` stops a served SVG from running script if it
+is ever loaded as a document. WebView2 sends `Sec-Fetch-Dest`, so frame and
+document loads are refused there. WebKit sends no `Sec-Fetch-Dest` for custom
+schemes, so on macOS and Linux the response CSP and the navigation guard are the
+protection.
+
+The allowlist is PNG, JPG/JPEG, GIF, WebP, SVG, AVIF, BMP, TIFF and ICO;
+extension checking is not content sniffing. Images over 50 MiB are refused,
+because each one is read into memory whole. The custom protocol must never
+become a general document or filesystem endpoint.
+
+The scope check is lexical, so a symlink inside the document directory may
+resolve to an image elsewhere, but never to a non-image file. This is a
+deliberate decision: projects often link shared asset folders, and a served
+image is only displayed, never sent anywhere, because the app makes no network
+requests. Requiring the target inside the directory was rejected because it
+breaks those projects without protecting anything that leaves the machine.
+
+### Path, navigation and command invariants
+
+The shared `resolveWithinBase` rejects an empty base, invalid percent encoding,
+decoded absolute/scheme paths, NUL and lexical traversal above the document
+directory. Both relative-image and Markdown-link helpers use it, so they do not
+grow separate normalization policies. It is not a filesystem canonicalizer.
+
+Deep-link routing requires `markdownviewer:///absolute/path`: empty authority,
+not `markdownviewer://host/path`, which prevents hostname injection. The path is
+percent-decoded exactly once, so `%20` becomes a space and a double-encoded
+`%252E` stays the literal name `%2E` rather than `.`. Any website or app can
+launch such a link, so after validation a native "Open Linked File?" dialog
+shows the decoded path and nothing opens unless the user confirms.
+
+Native document opens (argv, deep links, file associations and frontend IPC)
+share `canonical_document`, in this order: OS canonicalization (resolves
+symlinks and real `..` components, rejects missing paths), regular-file check,
+then document kind from the resolved extension. `canonical_document` does no
+percent-decoding of its own. Explorer
+access adds root/session and symlink-cycle policy; standalone file opening
+intentionally remains independent of the selected root.
+
+All content-anchor clicks are default-prevented before routing, including SVG
+anchors whose target is in `xlink:href`. Defaulting to
+prevented is required: an unrouted link (a relative non-document path, absolute
+path, or `mailto:`/`tel:`/`ftp:` scheme) would otherwise make the WebView
+navigate away from `index.html` and tear down the running app. In-page anchors,
+supported relative Markdown links and validated HTTP(S) launches are the explicit
+cases. In-page lookup tries the literal ID, then the `user-content-`-prefixed ID
+that `rehype-sanitize` applies to generated headings, then `[name]`; without
+that bridge, author-written `#heading` links would not scroll. The browser
+launcher rejects controls/whitespace (CRLF and argument-injection vectors),
+credentialed authorities such as `https://user@example.com` (deceptive URLs),
+non-HTTP(S) schemes and strings over 2,048 bytes.
+
+The **navigation guard** in `main.rs` is a Tauri plugin `on_navigation` hook. It
+is the second line of defence if content manages to navigate anyway, for
+example through a scripted location change or a link that slipped past the
+click handler. Without it, content could replace the app page with one the app
+did not author, inside the window that holds the app's IPC capability.
+`is_app_url` allows only `tauri://localhost`,
+`http(s)://tauri.localhost`, `about:blank`/`about:srcdoc`, and the Vite dev
+origin in debug builds. Everything else is cancelled and logged as
+`Blocked navigation to …`.
+
+Keep error handling explicit and avoid exposing unnecessary OS details. Errors
+that escape every local handler reach `ui/errors.ts`, which logs each one and
+shows an Unexpected Error dialog at most once every 30 seconds. It cannot undo a
+partially applied UI update, so local `try`/`catch` stays the primary mechanism. Most
+document I/O uses stable generic messages; some watcher/search/drop/system
+errors currently include OS text or paths. Do not claim universal redaction.
+
+Open Recent clicks carry only a generation-tagged menu id. Rust maps it to a
+path recorded by the latest complete rebuild and ignores stale, malformed or
+unrelated ids, so a click never opens whatever later took the same position.
+The resulting `open-recent-file`/`open-recent-folder` events go through the
+same grant checks as any other webview request. Saved reading positions are
+validated field by field — ratio within 0–1, safe non-negative integer offsets,
+anchors of at most 512 characters — and malformed entries are dropped. Anchors
+are compared with heading `id`s, never used as CSS selectors, so tampered
+storage can only change a scroll offset. `forget_access_grants` takes no paths
+from the webview and only removes grants.
+
+State commits follow successful reads/renders, and stale responses cannot
+replace a newer document. Future write commands must enforce their own size,
+path, destination and conflict rules. A native picker result is consumed once
+through `AccessState`; it is never inferred from a path the webview sends later.
+
+### Dependency advisories
+
+Audit alerts require package, locked version, dependency chain, target and actual
+advisory classification. Keep runtime vulnerabilities, development-tool alerts,
+informational maintenance notices and static-analysis findings distinct. Do not
+copy old version-floor or "safe because unused" claims across package upgrades.
+
+The maintenance audit found no npm advisories at the time checked. OSV returned
+four Rust **unmaintained** notices, not four verified exploitable vulnerabilities:
+`chrono` (RUSTSEC-2026-0543), `zbus_names` (RUSTSEC-2026-0371), `zvariant`
+(RUSTSEC-2026-0370), and `zvariant_derive` (RUSTSEC-2026-0372).
+`chrono` is recorded under `serde_with` in the lock graph but absent
+from the enabled all-target Cargo tree. The D-Bus crates arrive through
+`tauri-plugin-single-instance` on Linux and are absent from the macOS/Windows
+target trees checked. Their migration belongs with compatible upstream updates,
+not forced transitive major-version overrides.
+
+These are point-in-time results, not a clean-bill-of-health guarantee.
+Historical DOMPurify/Vite/glib alert explanations must be revalidated against
+current locks and targets. Parsing SVG with `DOMParser` avoids one live-HTML
+insertion pattern; it does not certify the entire SVG/resource policy.
+
+### Data protection and operational limits
+
+There is no telemetry, remote document renderer, or application cloud sync.
+External links open the user's browser; development installation can access
+registries. Local storage contains paths, reading positions (path plus heading
+id or offsets) and preferences, and is neither encrypted nor a recovery vault.
+Use Maintenance → Clear Recent Items if sensitive path names should not
+persist. `access-grants.json` in the app data directory also lists granted
+paths in plain text; Clear Recent Items does not remove them, but Forget
+Granted Locations… does. The recovery journal, `unsaved-edits` in the same
+directory, holds an unencrypted copy of unsaved edits until they are saved or
+discarded; Reset All App Data deletes it.
+
+The 50 MiB cap limits file bytes, not render complexity or expanded AST/DOM size.
+Tree virtualization limits DOM rows, not disk enumeration or all cached data.
+There is no render time/memory sandbox or externally measured performance budget.
+Report remaining hardening separately from implemented guarantees.
+
+## State and filesystem watching
+
+| State owner | Lifetime / contents |
+|---|---|
+| `AppState` | Active document, baseline/dirty text, editor mode, navigation history |
+| `FolderExplorer` | Root session, pages, expansion, search, row model |
+| Rust `FolderState` | Root, session ID, directory watcher, search cancellation token |
+| Rust `WatcherState` | One active-document watcher |
+| Rust `AccessState` | Persisted document/folder grants; session image scope, read sequence, Save As target, drag paths, denials and prompt guard |
+| Rust `UnsavedChanges` | Dirty-state mirror used to intercept ordinary native exit |
+| Rust `PendingOpen` | Take-once cold-launch file path |
+| Rust `RecentPaths` | Paths behind the Open Recent items (files, folders), generation counter and rebuild lock |
+| `settings.ts` | Guarded best-effort localStorage |
+| Window-state plugin | Native window bounds |
+
+Persisted keys are `theme`, `toc`, `recent`, `lastFilePath`,
+`lastOpenFilePath`, `bundles`, `recentFolders`, `explorerSession`, and
+`documentPositions`. The
+pre-paint theme script intentionally reads `theme` directly; keep it consistent
+with settings and update its CSP hash when changing the script.
+
+Document change notifications are debounced by 300 ms, preserve view scroll on
+reload, and are ignored while the editor is dirty. Directory events update the
+explorer, not the document renderer. File watches must cope with rename-based
+atomic saves and deleted files; test native event behavior instead of assuming
+all platforms emit the same sequence.
+
+## File watching
+
+The active-document watcher stores one `RecommendedWatcher` in a mutex.
+Construction and initial `watch()` must succeed before it replaces the previous
+watcher. Dropping/replacing the stored watcher stops the old watch; document
+close explicitly unwatches. The folder watcher is independent.
+
+```mermaid
+flowchart TD
+    OS["Native file event"] --> Kind{"Event kind"}
+    Kind -->|Rename or Remove| Exists{"Watched path still a file?"}
+    Exists -->|Yes| Changed["file-changed"]
+    Exists -->|No| Deleted["file-deleted"]
+    Kind -->|Modify or Create| Changed
+    Changed --> Guard{"Current path, clean, outside save suppression?"}
+    Guard -->|Yes| Debounce["300 ms trailing debounce"]
+    Debounce --> Reload["Reload without history push; restore scroll"]
+    Guard -->|No| Ignore["Do not overwrite editor"]
+    Deleted --> Recover["Dirty buffer: Save As or explicit discard"]
+```
+
+Rename and remove events are handled alike. If the watched path is still a
+file, another file was renamed over it (how this app, VS Code and Vim save), so
+it changed; otherwise it was moved away or deleted. Windows reports a file
+replaced by a rename as removed, so a removal alone does not mean deletion.
+This is intended atomic-save compatibility,
+not certification of every editor/filesystem event sequence; native testing
+must cover re-arming and repeated replacement on each target.
+
+Coalescing remains in the frontend beside rendering. Closing cancels queued
+reloads. Auto-reload captures `#content.scrollTop`, waits for rendering including
+diagrams, and restores it clamped to the new content; manual navigation does not
+use that restoration. A future heading-based anchor could improve reading-place
+preservation after large edits. Backend coalescing could reduce IPC traffic but
+is not required for the existing debounce.
+
+## Theme system
+
+```mermaid
+flowchart LR
+    Stored["Stored system / light / dark"] --> Boot["Pre-paint theme script"]
+    Boot --> Class["html.dark and app CSS"]
+    OS["OS appearance change"] --> System{"Preference is system?"}
+    System -->|Yes| Apply["Apply effective theme"]
+    Menu["View Theme selection"] --> Save["Persist preference"]
+    Save --> Apply
+    Apply --> Class
+    Apply --> Diagram["Initialize Mermaid; re-render retained sources"]
+    Class --> Code["Select Shiki palette without code re-render"]
+```
+
+`theme.ts` owns preference/effective-theme handling through `settings.ts`.
+System changes are ignored for pinned Light/Dark choices. Startup and menu
+actions synchronize native checkmarks with the stored preference.
+
+The synchronous theme bootstrap in `index.html` reads `theme` before paint and
+adds `html.dark` when needed. Its exact source is allowed by a CSP SHA-256 hash;
+changing the script requires updating that hash. Storage failure must not stop
+startup. This minimizes theme flash; do not turn it into an unconditional
+zero-flicker performance claim.
+
+Shiki palettes are already in the generated code markup and switch through
+CSS custom properties. Mermaid colors are baked into SVG, so diagrams render
+again from `data-mermaid-src`; source files are not re-read. Editor chrome follows
+app tokens and its syntax theme is reconfigured separately.
+
+## Navigation history
+
+`NavigationHistory` in `history.ts` owns the in-memory stack and cursor.
+`AppState.navigatingHistory` suppresses new entries for Back/Forward and reload;
+new interactive opens truncate the forward branch. Closing resets the stack.
+The stack is not persisted across restarts.
+
+`sync_nav_menu` updates native enablement. Menu helpers walk submenu children
+rather than assuming every nested item can be found with root `menu.get()`.
+Open failures are handled without committing a new active document; history
+cursor/error behavior should be covered when extending navigation.
+
+`links.ts` delegates content clicks once. `resolveMdHref` removes query/fragment
+from a relative Markdown destination before shared path resolution; it does not
+implement cross-file fragment positioning. In-page heading lookup tries the
+literal ID, then the sanitizer's `user-content-` prefix, then a matching named
+anchor. Without that bridge, ordinary authored `#heading` links would miss
+sanitized heading IDs. External-link hover shows a text-only URL tooltip after
+450 ms; clicking still passes through Rust URL validation.
+
+## Table of contents system
+
+`events/toc.ts` owns a lazily created semantic navigation panel. After preview
+rendering, `updateToc` extracts H1–H6 elements with IDs from the actual content,
+retains heading levels for indentation, and creates click-to-scroll links.
+Documents without headings show "No headings found".
+
+The observer is disconnected/rebuilt for each preview. `IntersectionObserver`
+uses the document scroll container as root and
+`rootMargin: '-10% 0px -85% 0px'` to highlight one heading near the reading zone.
+The active entry is kept in view inside the panel.
+
+`toggleToc` persists open/closed state; `.toc-visible` and `#app.toc-open`
+coordinate visibility/layout. `clearToc` hides/empties it on document close;
+plain text disables the menu action. Responsive CSS can suppress the panel
+without rewriting the saved preference. `sync_toc_menu` updates the checkmark.
+
+## In-document search
+
+`events/search.ts` maintains one mark.js instance for the current content
+container. Input first removes prior marks, then runs case-insensitive
+whole-query matching (`separateWordSearch: false`, partial accuracy). Results
+are collected from generated `mark` elements and the current match receives
+`.search-current`. Mermaid figures/error contents are excluded.
+
+Enter/Down and Shift+Enter/Up move cyclically through matches; the counter shows
+the current/total or "No matches". Escape, the close control or click-outside
+closes the bar and removes marks. A visible query is reapplied after reload.
+`.search-open` controls visibility and `#app.search-active` offsets the TOC.
+
+The native Find event and keyboard fallback share dispatch. Plain text in edit
+mode uses CodeMirror search; rendered Markdown/literal reading uses mark.js.
+This is different from explorer name search: neither is a repository content
+index, and the rendered search is not a promise to find hidden source syntax
+or every match spanning arbitrary DOM boundaries.
+
+## Open Recent
+
+File → Open Recent shows recent files and recent folders in one native
+submenu. `settings.ts` owns the lists and their limits: ten files and five
+folders, newest first, deduplicated, and trimmed on read so longer lists from
+earlier releases shrink. `events/recent.ts` sends them to the menu. A document
+is recorded the moment it opens successfully (`main.ts`), and so is a folder
+(`explorer.ts`); what is open now is listed too. Failed opens add nothing.
+
+```mermaid
+sequenceDiagram
+    participant UI as Frontend
+    participant Menu as menu.rs
+    participant Main as main.rs menu handler
+    UI->>Menu: sync_recent_menu(files, folders) — the stored lists
+    Menu->>Menu: bump generation, clear paths, rebuild items
+    Main->>Menu: RecentPaths.action("rd-7-0")
+    Menu-->>Main: OpenFolder(path) only if generation 7 is current
+    Main->>UI: open-recent-folder(path)
+    UI->>UI: explorer.open(path) → open_folder asks if ungranted
+```
+
+See the [Native Open Recent and Maintenance menus](#native-open-recent-and-maintenance-menus)
+decision for why folders share this submenu.
+
+`sync_recent_menu` asynchronously finds the submenu, removes a bounded number of
+old items, and appends the files then the folders. When both lists are
+non-empty each has a disabled *Files*/*Folders* heading; an empty menu shows a
+disabled *No Recent Items*. Clear Recent Items always comes last. Labels are the
+name and abbreviated parent. IDs embed a generation — `rf-{gen}-{idx}`,
+`rd-{gen}-{idx}`, `rfc-{gen}` — so reused IDs never collide with items Tauri
+still holds, and a click on a stale item is ignored rather than opening
+whatever now sits at its index. The paths are recorded only after a complete
+rebuild of the same generation.
+
+`open-recent-file` and `open-recent-folder` use the ordinary guarded open. Menu
+clicks never create grants because the paths originate in the webview; an
+ungranted entry (for example, one recorded before grants existed) shows a
+one-time "Open File?"/"Open Folder?" confirmation. A missing entry offers
+Remove/Keep rather than silently disappearing. Clear Recent Items removes both
+lists, the [reading positions](#reading-positions) and saved explorer state. Native recents do not
+integrate with Dock recent documents or Windows Jump Lists.
+
+## Reading positions
+
+`settings.ts` stores `documentPositions`: the last 100 documents, most recent
+first, each with a scroll `ratio` (0–1) plus either a heading `anchor` and pixel
+`offset` below it (preview) or `top`/`cursor` character offsets (editor).
+
+| Moment | Behavior |
+|---|---|
+| Scrolling settles (250 ms), leaving a document, closing it, quitting, `pagehide` | Capture the place of the document on screen |
+| `loadFile` for a different path | Capture the old document after the read succeeds, stop tracking while panes swap, restore the new one after rendering |
+| Reload of the same path | No restore; `reloadCurrentFile` keeps the current offset |
+| Save As | The place is captured for the old path and tracking moves to the new one |
+
+The preview restores to the saved heading when it still exists, otherwise to
+the ratio; plain text and documents without headings use the ratio. A preview
+position restored in Edit Mode uses the ratio. Editor offsets are clamped to the
+current text. See the
+[Heading-anchored reading positions](#heading-anchored-reading-positions)
+decision and, for storage validation, the
+[command invariants](#path-navigation-and-command-invariants).
+
+## Maintenance
+
+The **Maintenance** submenu (app menu on macOS, end of File elsewhere) replaces
+deleting app-data folders by hand:
+
+| Item | Frontend | Rust |
+|---|---|---|
+| Clear Recent Items | `clearRecentItems()` (recent files and folders, reading positions, explorer state) and menu rebuild; no confirmation | — |
+| Reset Preferences… | Confirm; remove `theme`, `toc`, `bundles`; apply the system theme and TOC default live and sync both menus | — |
+| Forget Granted Locations… | Confirm | `forget_access_grants(keepDocument: true if a document is open)` |
+| Reset All App Data… | Confirm (mentions unsaved changes when dirty); close folder, delete the recovery journal, show welcome, then clear every `settings.ts` key and apply default preferences | `close_folder`, `clear_recovery`, then `forget_access_grants(keepDocument: false)` |
+
+Reset All App Data closes the folder and document before clearing so that
+nothing still open writes its state back afterwards. Failures are reported in a
+dialog rather than dropped. What each item deliberately keeps is recorded in
+the [Native Open Recent and Maintenance menus](#native-open-recent-and-maintenance-menus)
+decision.
+
+## Build, packaging, and extension workflow
+
+Use the versions in `.node-version`, `package.json`, and
+`app/rust-toolchain.toml`. `setup.py` reads these pins, validates platform tools,
+installs locked project dependencies, fetches locked crates, and refreshes the
+frontend. User-level tool installation is opt-in with `--install-tools`.
+
+`pnpm dev` runs Vite and Tauri together. `pnpm bundle` builds frontend assets and
+native bundles for the host. Standalone Cargo checks need an existing frontend
+build; do not run Vite's output-clearing build concurrently with Tauri embedding.
+`app/build.rs` generates stale/missing platform icons from `app/icons/icon.svg`.
+
+When adding a feature:
+
+1. Define product behavior, error/cancellation semantics and capability needs.
+2. Reuse shared document state or keep truly independent explorer state separate.
+3. Add typed Rust operations for filesystem work; move blocking I/O off the UI thread.
+4. Check every webview-supplied path against `AccessState` or a folder session;
+   create grants only from native flows.
+5. Preserve dirty edits and reject stale async results before committing state.
+6. Add focused happy/error/race tests plus [release checklist](release-checklist.md) steps.
+7. Update product, architecture and backlog together; remove obsolete promises.
+
+## Testing strategy
+
+### What passing tests mean
+
+The suites exercise pure state, DOM behavior with native stubs, filesystem
+fixtures, rendering boundaries, and mocked setup actions. They do not execute
+every possible input or certify native WebViews/platforms. Add a focused
+regression for a fixed bug, including its failure path, rather than tests that
+only duplicate implementation constants. Unautomated platform checks are tracked
+in the [release checklist](release-checklist.md#5-native-acceptance-matrix).
+
+### Running the gate
+
+Run the [README verification commands](../README.md#verify) from the root, with
+the project Node runtime selected, sequentially in the listed order. Build
+frontend assets before native commands and never concurrently: Tauri embeds
+`dist/`, which Vite replaces. No dependencies should be installed for a test-only
+edit unless the validation actually reports missing tooling.
+
+Vitest uses happy-dom by default. Rendering-pipeline tests use Node's native Web
+APIs; DOMPurify, SVG and mark.js-specific tests use jsdom where inert parsing or
+DOM text rewriting requires it. The shared setup supplies deterministic storage
+and browser stubs. Tauri command/event/dialog stubs are under
+`ui/__tests__/stubs/`; they cannot validate native permission wiring by themselves.
+Rust tests use temporary directories and are embedded alongside source.
+Python tests use standard `unittest` with subprocess/installers mocked.
+
+### Scenario ownership
+
+| Area | Automated coverage / suite |
+|---|---|
+| Document classification | Rust `commands::document::tests`: case-insensitive Markdown, `.txt`, extensionless text, unsupported types |
+| Content validation | UTF-8/BOM, literal markup, invalid bytes/controls and known binary signatures, actual read-size cap |
+| Writes | Rust document tests: Save/Save As, matching kind/extension, Markdown names without an extension, new/existing/missing parents, content size; atomic replacement that keeps permissions, read-only protection, hard links, symlinks and (macOS) extended attributes and leaves no temp files; refusing to overwrite another program's changes (different content, grown past the limit) unless no version is given, while a touched but unchanged file saves |
+| Folder listings | Rust folder tests: nested/hidden/unsupported entries, folders-first order, pages, root/sibling boundaries |
+| Symbolic links | Unix Rust folder tests: aliases, target classification, outside-root/broken links, ancestor cycles, search deduplication |
+| Recursive name search | Hidden/unexpanded matches, case folding, 500-result notice, cancellation during traversal, deep accessible trees |
+| Drop classification | Rust folder tests: dotted directory names and extensionless files |
+| Tree behavior | `explorer.test.ts`: lazy expand/collapse, unsupported entries, active selection, keyboard navigation, Retry, stale session results |
+| Paging/refresh | Loaded pages and selection survive refresh; invalid/non-advancing offsets stop with a visible error |
+| Virtualization | Large listings mount bounded rows; keyboard End reaches an unmounted row; mouse scroll retains offscreen focus |
+| Virtualized lifecycle | `virtualTree.test.ts`: refreshing focused rows, shrinking/clamping, preferred tab stop without stealing focus, closing |
+| Search UI | Relative paths, limit/errors, query cancellation and stale-result rejection |
+| Explorer persistence | Reopening a folder restores its expansion (including later-page ancestors) without opening a document; selection follows the open document; one folder's state never applies to another; closing keeps the state and the recent entry; a folder left open after Clear Recent Items is not remembered again until reopened; a folder is listed in Open Recent as soon as it opens; a folder that no longer opens can be removed |
+| Settings | `settings.test.ts`, `storage.test.ts`: malformed values, safe defaults, bounded deduplicated recent files and folders (trimming longer lists from earlier releases), per-folder explorer state (earlier single-folder format, malformed entries, dropped with its recent folder), storage failures, reading-position caps/validation/write normalization, Reset Preferences and Clear App Data key scopes |
+| Mixed-document lifecycle | `documentLifecycle.test.ts`: literal text, edit/Save/Save As, dirty cancellation, retained canceled/failed deleted-file recovery, duplicate exit-request suppression, Markdown transitions, history, folder/drop independence, starting a never-seen document at the top (including drops), preserving the reading position on reload, startup without reopening a folder and forgetting a last document that no longer opens; a document listed in Open Recent as soon as it opens; File Changed on Disk (Cancel keeps the edits, Overwrite saves, the next save does not ask) and discarding edits that held back a reload shows the file on disk; reading positions restored by heading, ratio and editor cursor across navigation and restart; Open Recent folders; Maintenance confirmations, cancel paths, errors and Reset All App Data |
+| Unsaved-edit recovery | Rust `recovery::tests`: round trip with newlines and quotes in the path, clearing, unreadable and oversized journals deleted, oversized edits refused. `recovery.test.ts`: only the newest edits written per interval, a delete waits for a write under way, an earlier session's journal kept until discarded. `documentLifecycle.test.ts`: restore at launch with the starting version; journal deleted on Save, Discard, confirmed exit and when the file already holds the edits |
+| Editor | `editor.test.ts`: language/text/theme, editor lifecycle and clamped position get/set |
+| Uncaught errors | `errors.test.ts`: every uncaught error or rejection is logged, the user is told at most once per 30 seconds, browser ResizeObserver notices are ignored, and a failing report does not loop |
+| Rendering | `pipeline.test.ts`: representative GFM/code/paths and WebView `Response.bytes()` compatibility |
+| HTML/SVG boundaries | `purify.test.ts`, `svgSanitize.test.ts`, `resolvePath.test.ts`: unsafe content/URLs, fragment-only diagram links (`href` and `xlink:href`), local path policy, `localImageUrl` encoding per platform, literal error output |
+| Navigation/UI | `history`, `links` (including SVG `xlink:href` anchors), `toc` (including preference refresh), `search`, `recent` (full lists including open items, file/folder caps, Clear Recent Items), `theme`, `dom`, `images`, `codeBlocks` suites |
+| Open Recent menu | Rust `menu::tests`: home shortening at path boundaries, labels, item ids mapped to current paths; stale, malformed and unrelated ids ignored |
+| Access grants | Rust `access::tests`: MRU-capped persisted grants, corrupt store, denial until a trusted grant, document decisions, one prompt at a time, one-shot Save As target, native drag paths, superseded reads, lexical scope, forgetting all but open locations while keeping declines |
+| Image protocol | Rust `protocol::tests`: extension allowlist; security headers on success and refusal; document/frame destinations refused; out-of-scope, no-scope and `..` requests; non-image, directory and missing files; images over 50 MiB; symlinked asset folders; image-named symlinks to other files |
+| Native URL helpers | Rust system/main tests: URL schemes/credentials/controls, deep-link authority, single percent-decoding and missing paths, navigation allowlist |
+| Setup | `tests/test_setup.py`: platform failure, opt-in tools, missing Node, failed steps, version parsing, pinned working directory, locked installs, fresh builds, Corepack failure and Windows command shims |
+
+Unix symlink tests do not certify Windows reparse-point behavior. Protocol
+response tests call the handler directly, so they do not prove WKWebView or
+WebView2 request behavior; those checks are in the
+[release checklist](release-checklist.md#4-security-hardening-checks).
+When a suite lacks a proposed scenario, describe it as a gap until it is added.
+
+### Test conventions
+
+Use temporary fixtures, resolve asynchronous work deterministically, and restore
+spies/global descriptors after each test. Test cancellation with pending promises,
+not only synchronous mocks. Keep tests hermetic: no production credentials,
+external document uploads, or real OS/tool installation. Screenshots may support
+manual results but must not be presented as evidence for untested behavior.

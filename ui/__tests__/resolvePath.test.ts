@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { resolveWithinBase, resolveImageSrc, resolveMdHref } from '../renderer/resolvePath'
+import { localImageUrl, resolveWithinBase, resolveImageSrc, resolveMdHref } from '../renderer/resolvePath'
 
 const BASE = '/home/user/docs'
 
@@ -124,6 +124,24 @@ describe('resolveImageSrc', () => {
   it('returns "" on an absolute path or scheme', () => {
     expect(resolveImageSrc(BASE, '/etc/passwd')).toBe('')
     expect(resolveImageSrc(BASE, 'https://example.com/x.png')).toBe('')
+  })
+})
+
+describe('localImageUrl', () => {
+  const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15'
+  const WINDOWS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/120.0'
+
+  it('uses a localhost authority so the Rust handler can parse the request', () => {
+    expect(localImageUrl('/home/user/docs/img.png', MAC)).toBe('markdownviewer://localhost/home/user/docs/img.png')
+  })
+
+  it('percent-encodes each segment but keeps separators', () => {
+    expect(localImageUrl('/docs/My Pics/é#1?.png', MAC))
+      .toBe('markdownviewer://localhost/docs/My%20Pics/%C3%A9%231%3F.png')
+  })
+
+  it('uses the WebView2 http mapping on Windows', () => {
+    expect(localImageUrl('C:/Users/me/a b.png', WINDOWS)).toBe('http://markdownviewer.localhost/C%3A/Users/me/a%20b.png')
   })
 })
 

@@ -2,8 +2,7 @@ import mermaid from 'mermaid'
 import { sanitizeSvgFragment } from './svgSanitize'
 
 // Running counter for unique mermaid render IDs within a session. A simple
-// counter is used rather than a content hash because Mermaid's cache is reset
-// before each render pass anyway (see below).
+// counter avoids stale render IDs without relying on Mermaid's private APIs.
 let diagramCounter = 0
 
 export function initMermaid(theme: 'default' | 'dark'): void {
@@ -12,20 +11,19 @@ export function initMermaid(theme: 'default' | 'dark'): void {
     // is injected into the DOM), not on DOMContentLoaded.
     startOnLoad: false,
     theme,
-    // WHY securityLevel 'loose' — Mermaid's default 'strict' mode wraps output
-    // in an iframe which prevents CSS theming and breaks layout. 'loose' outputs
-    // inline SVG. The SVG is sanitized immediately after render before DOM insertion.
+    // Preserve HTML labels; sanitize generated SVG before preview insertion.
+    // This is not Mermaid's iframe-based 'sandbox' security mode.
     securityLevel: 'loose',
   })
 }
 
 // WHY a custom DOM sanitizer (sanitizeSvgFragment, svgSanitize.ts) instead of
-// DOMPurify: Mermaid v11 renders node labels as <foreignObject><div><span><p>
+// DOMPurify: Mermaid renders node labels as <foreignObject><div><span><p>
 // inside the SVG. DOMPurify's namespace validation removes HTML-namespace
 // elements (div/span/p) that are children of SVG-namespace foreignObject,
 // regardless of ADD_TAGS or ADD_ATTR options — this leaves every node box empty.
 // A DOM-based walk avoids all namespace-check stripping: it parses once via
-// innerHTML (which correctly switches to HTML-content mode inside foreignObject
+// DOMParser (which correctly switches to HTML-content mode inside foreignObject
 // per the HTML5 spec), then removes only the actual threats in-place.
 
 // Renders one mermaid `source` to a sanitized DocumentFragment using a fresh

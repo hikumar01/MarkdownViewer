@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { describe, it, expect } from 'vitest'
 import { isDangerousUrl, sanitizeSvgFragment } from '../renderer/svgSanitize'
 
@@ -33,9 +35,8 @@ describe('sanitizeSvgFragment', () => {
   }
 
   it('removes <script>, <iframe>, <object>, <embed> while keeping benign content', () => {
-    // Wrapper-agnostic: the sanitizer just parses via innerHTML then walks the
-    // tree, so a plain-HTML fragment exercises the same removal path without
-    // happy-dom's <script>-inside-<svg> parsing quirk (real WebViews handle it).
+    // DOMParser must keep the parsed document inert before unsafe elements
+    // are removed; jsdom models that behavior without iframe navigation.
     const frag = sanitizeSvgFragment(
       '<div><p>keep</p><script>alert(1)</script><iframe src="x"></iframe><object></object><embed></embed></div>',
     )
@@ -69,5 +70,33 @@ describe('sanitizeSvgFragment', () => {
     const out = html(frag)
     expect(out).toContain('Label')
     expect(out.toLowerCase()).toContain('<p>')
+  })
+
+  it('drops non-fragment diagram link targets, including xlink:href, but keeps #fragments', () => {
+    // Mermaid emits `click A href "…"` as <a xlink:href>; loose mode skips its URL checks.
+    for (const target of ['markdownviewer:///Volumes/x/evil.svg', 'https://example.com', 'file:///etc/passwd', 'other.md']) {
+      const frag = sanitizeSvgFragment(
+        `<svg xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="${target}"><text>n</text></a><a href="${target}"><text>m</text></a></svg>`,
+      )
+      for (const a of Array.from(frag.querySelectorAll('a'))) {
+        expect(a.attributes.length, target).toBe(0)
+      }
+    }
+    const kept = sanitizeSvgFragment('<svg><a href="#node"><text>k</text></a></svg>')
+    expect(kept.querySelector('a')?.getAttribute('href')).toBe('#node')
+  })
+
+  it('keeps image data URIs on non-anchor elements', () => {
+    const frag = sanitizeSvgFragment('<svg><image href="data:image/png;base64,AAAA"></image></svg>')
+    expect(frag.querySelector('image')?.getAttribute('href')).toBe('data:image/png;base64,AAAA')
+  })
+
+  it('removes navigation-capable meta, base, link, and form elements', () => {
+    const frag = sanitizeSvgFragment(
+      '<svg><foreignObject><div><meta http-equiv="refresh" content="0;url=https://x"><base href="https://x/"><link rel="stylesheet" href="x.css"><form action="https://x"><button>go</button></form><p>ok</p></div></foreignObject></svg>',
+    )
+    const out = html(frag).toLowerCase()
+    for (const tag of ['<meta', '<base', '<link', '<form']) expect(out).not.toContain(tag)
+    expect(out).toContain('ok')
   })
 })

@@ -42,6 +42,16 @@ function isMdLink(href: string): boolean {
   return /\.(md|markdown)(\?[^#]*)?(#.*)?$/i.test(href)
 }
 
+const XLINK_NS = 'http://www.w3.org/1999/xlink'
+
+// Reads a link target from the plain `href` attribute (HTML and SVG 2) or the
+// namespaced `xlink:href` that Mermaid emits for diagram links. The CSS
+// selector `a[href]` matches only the no-namespace attribute, so a selector
+// alone would miss SVG links and let their default navigation run.
+function anchorHref(anchor: Element): string {
+  return anchor.getAttribute('href') ?? anchor.getAttributeNS(XLINK_NS, 'href') ?? ''
+}
+
 // Finds the element an in-page fragment (`#foo`) targets. rehype-sanitize
 // rewrites heading `id`s with a `user-content-` clobber-prefix (e.g. a heading
 // slugged `foo` renders as id="user-content-foo"), but author-written link
@@ -63,16 +73,18 @@ export function attachLinkHandlers(
   onMdNavigate: (resolvedPath: string) => void,
 ): void {
   container.addEventListener('click', (e) => {
-    const anchor = (e.target as Element).closest<HTMLAnchorElement>('a[href]')
+    // `a` (not `a[href]`) so HTML anchors and SVG diagram anchors are both
+    // caught, whichever attribute carries their target.
+    const anchor = (e.target as Element).closest('a')
     if (!anchor) return
-    const href = anchor.getAttribute('href') ?? ''
 
     // Every anchor inside rendered content is handled here. Default the click
     // to prevented so a link we don't explicitly route (relative non-md paths,
-    // absolute paths, mailto:/tel:/ftp:, etc.) can never navigate the WebView
-    // away from index.html and tear down the running app. Each branch below
-    // then performs the intended in-app action.
+    // absolute paths, mailto:/tel:/ftp:, custom schemes, etc.) can never
+    // navigate the WebView away from index.html and tear down the running app.
+    // Each branch below then performs the intended in-app action.
     e.preventDefault()
+    const href = anchorHref(anchor)
 
     if (href.startsWith('#')) {
       findAnchorTarget(container, href.slice(1))?.scrollIntoView({ behavior: 'smooth', block: 'start' })

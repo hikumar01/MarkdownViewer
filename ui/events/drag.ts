@@ -1,14 +1,13 @@
 import { listen } from '@tauri-apps/api/event'
-import { confirm } from '@tauri-apps/plugin-dialog'
+import { invoke } from '@tauri-apps/api/core'
+import { confirm, message } from '@tauri-apps/plugin-dialog'
 
 interface DragPayload {
   paths: string[]
   position: { x: number; y: number }
 }
 
-function isMdPath(path: string): boolean {
-  return /\.(md|markdown)$/i.test(path.split('?')[0] ?? path)
-}
+interface DropTarget { path: string; kind: 'file' | 'directory' }
 
 function buildOverlay(): { el: HTMLElement; msg: HTMLParagraphElement } {
   const el = document.createElement('div')
@@ -27,35 +26,49 @@ function buildOverlay(): { el: HTMLElement; msg: HTMLParagraphElement } {
 export async function initDragDrop(
   isFileOpen: () => boolean,
   onOpen: (path: string) => void,
+  onFolder?: (path: string) => void,
 ): Promise<void> {
   const { el: overlay, msg } = buildOverlay()
+  let generation = 0
 
-  await listen<DragPayload>('tauri://drag-enter', ({ payload }) => {
-    if (!payload.paths.some(isMdPath)) return
-    msg.textContent = isFileOpen() ? 'Drop to replace current document' : 'Drop to open'
-    overlay.removeAttribute('hidden')
+  await listen<DragPayload>('tauri://drag-enter', async ({ payload }) => {
+    const request = ++generation
+    try {
+      const target = await invoke<DropTarget | null>('classify_drop', { paths: payload.paths })
+      if (request !== generation || !target) return
+      msg.textContent = target.kind === 'directory' ? 'Drop to open folder'
+        : isFileOpen() ? 'Drop to replace current document' : 'Drop to open'
+      overlay.removeAttribute('hidden')
+    } catch (err) {
+      console.error('Could not inspect dragged paths', err)
+    }
   })
 
   await listen<null>('tauri://drag-leave', () => {
+    generation++
     overlay.setAttribute('hidden', '')
   })
 
   await listen<DragPayload>('tauri://drag-drop', async ({ payload }) => {
+    generation++
     overlay.setAttribute('hidden', '')
-
-    // Only the first valid markdown file is used when multiple files are dropped.
-    const path = payload.paths.find(isMdPath)
-    if (!path) return
-
-    if (!isFileOpen()) {
-      onOpen(path)
-      return
+    try {
+      const target = await invoke<DropTarget | null>('classify_drop', { paths: payload.paths })
+      if (!target) return
+      if (target.kind === 'directory') {
+        if (!onFolder) throw new Error('Folder drops are unavailable')
+        await onFolder(target.path)
+        return
+      }
+      const path = target.path
+      if (!isFileOpen()) { await onOpen(path); return }
+      const replace = await confirm(
+        `Open "${path.replace(/\\/g, '/').split('/').pop()}" and close the current document?`,
+        { title: 'Open Dropped File', kind: 'info' },
+      )
+      if (replace) await onOpen(path)
+    } catch (err) {
+      await message(`Could not open dropped path:\n${err}`, { title: 'Drop Failed', kind: 'error' })
     }
-
-    const replace = await confirm(
-      `Open "${path.replace(/\\/g, '/').split('/').pop()}" and close the current document?`,
-      { title: 'Open Dropped File', kind: 'info' },
-    )
-    if (replace) onOpen(path)
   })
 }

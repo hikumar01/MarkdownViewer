@@ -29,20 +29,34 @@
         <button id="search-close" class="search-btn" title="Close (Escape)">✕</button>
       </div>
 
-      <!-- #panes holds the editor (left, edit mode only) and the preview/welcome.
-           Visibility is class-based (#app.has-file / #app.edit-mode), not the
-           hidden attribute — see the class-based UI-toggle ADR. -->
-      <div id="panes">
-        <!-- CodeMirror mounts here; shown only in edit mode. -->
-        <div id="editor"></div>
+      <div id="folder-toolbar">
+        <button id="explorer-show" type="button" title="Show Folder Explorer" aria-controls="explorer">Show Explorer</button>
+      </div>
+      <div id="workspace">
+        <aside id="explorer" aria-label="Folder explorer">
+          <header class="explorer-header">
+            <strong id="explorer-title"></strong>
+            <button id="explorer-refresh" type="button" title="Refresh folder">↻</button>
+            <button id="explorer-hide" type="button" title="Hide explorer">−</button>
+            <button id="explorer-close" type="button" title="Close folder">✕</button>
+          </header>
+          <input id="explorer-search" type="search" maxlength="256" placeholder="Search folder/file names…" aria-label="Search folder and file names" autocomplete="off" spellcheck="false" />
+          <p id="explorer-status" role="status"></p>
+          <div id="folder-tree" role="tree" aria-label="Folder contents"></div>
+        </aside>
+        <!-- Document panes scroll independently of the folder explorer. -->
+        <div id="panes">
+          <!-- CodeMirror mounts here; shown only in edit mode. -->
+          <div id="editor"></div>
 
-        <!-- .markdown-body activates github-markdown-css -->
-        <main id="content" class="markdown-body"></main>
+          <!-- .markdown-body is removed when displaying plain text. -->
+          <main id="content" class="markdown-body"></main>
 
-        <div id="welcome">
-          <h1>Markdown Viewer</h1>
-          <p>Open a markdown file to preview it</p>
-          <p class="hint">File → Open File…</p>
+          <div id="welcome">
+            <h1>Markdown Viewer</h1>
+            <p>Open a Markdown or text file, or browse a folder</p>
+            <p class="hint">File → Open File… / Open Folder…</p>
+          </div>
         </div>
       </div>
     </div>

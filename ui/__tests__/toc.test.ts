@@ -1,11 +1,11 @@
-import { describe, it, expect, beforeEach } from 'vitest'
-import { initToc, isTocVisible, toggleToc, updateToc, clearToc } from '../events/toc'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { initToc, isTocVisible, toggleToc, updateToc, clearToc, refreshTocVisibility } from '../events/toc'
 
 beforeEach(() => {
   localStorage.clear()
   document.body.innerHTML = '<div id="app"></div>'
   // updateToc relies on IntersectionObserver; provide a no-op stub.
-  ;(globalThis as any).IntersectionObserver = class {
+  vi.stubGlobal('IntersectionObserver', class {
     observe(): void {}
     unobserve(): void {}
     disconnect(): void {}
@@ -13,7 +13,11 @@ beforeEach(() => {
     root = null
     rootMargin = ''
     thresholds = []
-  }
+  })
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
 })
 
 describe('isTocVisible', () => {
@@ -118,5 +122,20 @@ describe('updateToc / clearToc', () => {
     // With no document, the panel must not linger on screen.
     expect(document.getElementById('toc')!.classList.contains('toc-visible')).toBe(false)
     expect(document.getElementById('app')!.classList.contains('toc-open')).toBe(false)
+  })
+})
+
+describe('refreshTocVisibility', () => {
+  it('reapplies the saved preference, but only while a Markdown document is open', () => {
+    initToc()
+    const panel = document.getElementById('toc')!
+    localStorage.setItem('toc', 'open')
+    refreshTocVisibility(false)
+    expect(panel.classList.contains('toc-visible')).toBe(false)
+    refreshTocVisibility(true)
+    expect(panel.classList.contains('toc-visible')).toBe(true)
+    localStorage.setItem('toc', 'closed')
+    refreshTocVisibility(true)
+    expect(panel.classList.contains('toc-visible')).toBe(false)
   })
 })

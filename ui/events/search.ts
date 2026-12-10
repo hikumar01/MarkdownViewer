@@ -118,12 +118,12 @@ export function updateSearchContent(container: HTMLElement): void {
   }
 }
 
-export function initSearch(): void {
+export function initSearch(onFind: () => void = openSearch): void {
   // Keydown fallback — fires when no menu item captures the shortcut
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 'f') {
       e.preventDefault()
-      openSearch()
+      onFind()
     }
   }, { capture: true })
 

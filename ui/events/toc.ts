@@ -29,6 +29,12 @@ function applyVisibility(panel: HTMLElement, visible: boolean): void {
   document.getElementById('app')?.classList.toggle('toc-open', visible)
 }
 
+// Re-applies the saved preference (e.g. after a reset); `hasToc` is false
+// when no Markdown document is open, which keeps the panel hidden.
+export function refreshTocVisibility(hasToc: boolean): void {
+  applyVisibility(getPanel(), hasToc && isTocVisible())
+}
+
 export function toggleToc(): boolean {
   const next = !isTocVisible()
   setTocVisible(next)

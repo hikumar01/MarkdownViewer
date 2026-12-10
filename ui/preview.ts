@@ -17,6 +17,10 @@ import { getElements } from './dom'
 
 let token = 0
 
+export function cancelPreview(): void {
+  token++
+}
+
 export async function renderPreview(content: string, basePath: string): Promise<void> {
   const mine = ++token
   const html = await renderMarkdown(content, basePath)
