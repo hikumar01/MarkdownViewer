@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { MarkdownEditor } from '../editor/editor'
+import { MarkdownEditor } from '../editor'
 
 let host: HTMLElement
 
@@ -48,5 +48,35 @@ describe('MarkdownEditor', () => {
     ed.mount(host, 'x', 'default', () => {})
     ed.destroy()
     expect(ed.isMounted()).toBe(false)
+  })
+
+  it('edits literal text and can switch between text and Markdown', () => {
+    const ed = new MarkdownEditor()
+    const seen: string[] = []
+    ed.mount(host, '<b>literal</b>', 'default', text => seen.push(text), 'text')
+    ed.setText('# Still plain text')
+    expect(seen).toContain('# Still plain text')
+    ed.setKind('markdown')
+    ed.setText('# Markdown')
+    expect(ed.getText()).toBe('# Markdown')
+    ed.setKind('text')
+    ed.search()
+    expect(host.querySelector('.cm-search')).not.toBeNull()
+    ed.destroy()
+  })
+
+  it('restores a clamped cursor and reports it back', () => {
+    const ed = new MarkdownEditor()
+    ed.mount(host, 'one\ntwo\nthree', 'default', () => {})
+    ed.setPosition({ top: 4, cursor: 6 })
+    expect(ed.getPosition()?.cursor).toBe(6)
+    // Text may have shrunk since the position was saved.
+    ed.setPosition({ top: 500, cursor: 500 })
+    expect(ed.getPosition()?.cursor).toBe('one\ntwo\nthree'.length)
+    ed.setPosition(null)
+    expect(ed.getPosition()).toEqual({ top: 0, cursor: 0 })
+    expect(ed.getScroller()!.scrollTop).toBe(0)
+    ed.destroy()
+    expect(ed.getPosition()).toBeNull()
   })
 })

@@ -1,8 +1,4 @@
-// Dedicated Web Worker that runs the (CPU-heavy) unified render pipeline off the
-// UI thread, so large documents and Shiki's WASM highlighter never block
-// scrolling, typing in Find, or menu interaction. The main thread talks to this
-// worker through renderClient.ts, which correlates requests/responses by id and
-// transparently falls back to synchronous rendering when workers are unavailable.
+// Runs the CPU-heavy pipeline (incl. Shiki's WASM) off the UI thread.
 
 import { renderMarkdown } from './pipeline'
 import type { BundleId } from './bundles'
@@ -20,9 +16,7 @@ export interface RenderResponse {
   error?: string
 }
 
-// Minimal structural typing of the worker global. We avoid pulling in the
-// "webworker" TS lib because it conflicts with the "DOM" lib the rest of the
-// app is compiled against (both declare `self`, `postMessage`, etc.).
+// Hand-typed: the "webworker" lib conflicts with "DOM" (both declare `self`, `postMessage`).
 interface WorkerScope {
   onmessage: ((ev: MessageEvent<RenderRequest>) => void) | null
   postMessage(message: RenderResponse): void

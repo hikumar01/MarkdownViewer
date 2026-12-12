@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { getStorageItem, setStorageItem, removeStorageItem } from '../events/storage'
+import { getStorageItem, setStorageItem, removeStorageItem } from '../storage'
 
 describe('storage', () => {
   beforeEach(() => {

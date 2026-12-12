@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { attachImageHandlers } from '../events/images'
+import { attachImageHandlers } from '../features/images'
 
 let container: HTMLElement
 
@@ -9,9 +9,8 @@ beforeEach(() => {
   document.body.appendChild(container)
 })
 
-// happy-dom does not materialize <img> from innerHTML and reports `complete`
-// as true for programmatically-created images, so both flags are pinned
-// explicitly to exercise each branch of attachImageHandlers deterministically.
+// happy-dom doesn't materialize <img> from innerHTML and reports `complete` true for
+// created images, so pin both flags to hit each attachImageHandlers branch.
 function addImage(
   opts: { complete?: boolean; naturalWidth?: number } = {},
   parent: HTMLElement = container,

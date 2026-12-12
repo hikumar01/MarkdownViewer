@@ -1,5 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { getRecent, addToRecent, removeFromRecent, clearRecent, syncRecentMenu } from '../events/recent'
+import { clearRecentItems, syncRecentMenu } from '../features/recent'
+import {
+  addRecentFile, getRecentFiles, addRecentFolder, getRecentFolders,
+  getDocumentPosition, setDocumentPosition, getExplorerSession, setExplorerSession,
+} from '../settings'
 import { __invokeCalls, __resetInvoke } from './stubs/tauri-core'
 
 beforeEach(() => {
@@ -7,96 +11,46 @@ beforeEach(() => {
   __resetInvoke()
 })
 
-describe('recent', () => {
-  it('returns empty list when nothing is stored', () => {
-    expect(getRecent()).toEqual([])
-  })
-
-  it('adds a path to recents', () => {
-    addToRecent('/a.md')
-    expect(getRecent()).toEqual(['/a.md'])
-  })
-
-  it('puts the most recent path first', () => {
-    addToRecent('/a.md')
-    addToRecent('/b.md')
-    expect(getRecent()).toEqual(['/b.md', '/a.md'])
-  })
-
-  it('deduplicates: re-adding moves an existing path to the front', () => {
-    addToRecent('/a.md')
-    addToRecent('/b.md')
-    addToRecent('/a.md')
-    expect(getRecent()).toEqual(['/a.md', '/b.md'])
-  })
-
-  it('caps the stored list at MAX_STORED (50) entries', () => {
-    for (let i = 0; i < 60; i++) addToRecent(`/f${i}.md`)
-    const recent = getRecent()
-    expect(recent.length).toBe(50)
-    // Most recent is f59, oldest kept is f10
-    expect(recent[0]).toBe('/f59.md')
-    expect(recent[49]).toBe('/f10.md')
-  })
-
-  it('syncRecentMenu displays at most MAX_DISPLAYED (15) entries', async () => {
-    for (let i = 0; i < 30; i++) addToRecent(`/f${i}.md`)
-    await syncRecentMenu(null)
-    const call = __invokeCalls[__invokeCalls.length - 1]!
-    expect(call.cmd).toBe('sync_recent_menu')
-    const paths = call.args!.paths as string[]
-    expect(paths.length).toBe(15)
-    expect(paths[0]).toBe('/f29.md')
-    expect(paths[14]).toBe('/f15.md')
-  })
-
-  it('removeFromRecent drops the matching entry only', () => {
-    addToRecent('/a.md')
-    addToRecent('/b.md')
-    removeFromRecent('/a.md')
-    expect(getRecent()).toEqual(['/b.md'])
-  })
-
-  it('removeFromRecent is a no-op for unknown paths', () => {
-    addToRecent('/a.md')
-    removeFromRecent('/missing.md')
-    expect(getRecent()).toEqual(['/a.md'])
-  })
-
-  it('clearRecent empties the list', () => {
-    addToRecent('/a.md')
-    clearRecent()
-    expect(getRecent()).toEqual([])
-  })
-
-  it('filters non-string entries from corrupted storage', () => {
-    localStorage.setItem('recent', JSON.stringify(['/a.md', 42, null, '/b.md', { x: 1 }]))
-    expect(getRecent()).toEqual(['/a.md', '/b.md'])
-  })
-
-  it('returns [] if storage contains non-array JSON', () => {
-    localStorage.setItem('recent', JSON.stringify({ not: 'an array' }))
-    expect(getRecent()).toEqual([])
-  })
-
-  it('returns [] if storage contains malformed JSON', () => {
-    localStorage.setItem('recent', '{not json')
-    expect(getRecent()).toEqual([])
-  })
-
-  it('syncRecentMenu invokes sync_recent_menu with the list and current path', async () => {
-    addToRecent('/a.md')
-    addToRecent('/b.md')
-    await syncRecentMenu('/b.md')
+describe('Open Recent menu', () => {
+  it('sends empty lists when nothing was opened', async () => {
+    await syncRecentMenu()
     expect(__invokeCalls).toEqual([
-      { cmd: 'sync_recent_menu', args: { paths: ['/b.md', '/a.md'], current: '/b.md' } },
+      { cmd: 'sync_recent_menu', args: { files: [], folders: [] } },
     ])
   })
 
-  it('syncRecentMenu passes null for current when no file is open', async () => {
-    await syncRecentMenu(null)
+  it('lists what was just opened, newest first, including the open file and folder', async () => {
+    addRecentFile('/a.md')
+    addRecentFolder('/x')
+    addRecentFile('/b.md')
+    addRecentFolder('/y')
+    await syncRecentMenu()
     expect(__invokeCalls).toEqual([
-      { cmd: 'sync_recent_menu', args: { paths: [], current: null } },
+      { cmd: 'sync_recent_menu', args: { files: ['/b.md', '/a.md'], folders: ['/y', '/x'] } },
     ])
+  })
+
+  it('sends every stored entry, 10 files and 5 folders at most', async () => {
+    for (let i = 0; i < 12; i++) addRecentFile(`/f${i}.md`)
+    for (let i = 0; i < 7; i++) addRecentFolder(`/d${i}`)
+    await syncRecentMenu()
+    expect(__invokeCalls[0]!.args).toEqual({
+      files: Array.from({ length: 10 }, (_, i) => `/f${11 - i}.md`),
+      folders: ['/d6', '/d5', '/d4', '/d3', '/d2'],
+    })
+  })
+})
+
+describe('Clear Recent Items', () => {
+  it('empties recent files and folders, reading positions and explorer state', () => {
+    addRecentFile('/a.md')
+    addRecentFolder('/docs')
+    setDocumentPosition('/a.md', { ratio: 0.5 })
+    setExplorerSession({ root: '/docs', expanded: ['/docs'], selected: null, focused: null, scrollTop: 0 })
+    clearRecentItems()
+    expect(getRecentFiles()).toEqual([])
+    expect(getRecentFolders()).toEqual([])
+    expect(getDocumentPosition('/a.md')).toBeNull()
+    expect(getExplorerSession('/docs')).toBeNull()
   })
 })

@@ -1,5 +1,4 @@
-// Minimal stub for @tauri-apps/api/core. Tests that need to assert specific
-// invoke calls can override calls via __setInvokeImpl.
+// Stub for @tauri-apps/api/core; override responses with __setInvokeImpl.
 type InvokeImpl = (cmd: string, args?: Record<string, unknown>) => unknown
 
 let impl: InvokeImpl = () => undefined

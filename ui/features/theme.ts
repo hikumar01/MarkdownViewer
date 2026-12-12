@@ -1,18 +1,11 @@
-export type ThemePreference = 'system' | 'light' | 'dark'
-export type Theme = 'default' | 'dark'
-
-// github-markdown-css ships separate light/dark stylesheets that always apply
-// (no media query), so we can drive them off our `html.dark` class instead of
-// the OS preference. Both are imported as inline strings at build time and
-// swapped into a single <style> element at runtime — using one element keeps
-// the cascade unambiguous (no two `.markdown-body` sheets fighting) and
-// eliminates any stylesheet load latency on theme change, which previously
-// caused a visible flash of unstyled markdown.
+// github-markdown-css light/dark sheets apply unconditionally, so both are inlined
+// and swapped in one <style>: no competing `.markdown-body` rules, no flash on switch.
 import lightCss from 'github-markdown-css/github-markdown-light.css?inline'
 import darkCss from 'github-markdown-css/github-markdown-dark.css?inline'
 import { getThemePreference, setThemePreference, hasThemePreference } from '../settings'
 
-export { getThemePreference } from '../settings'
+export type ThemePreference = 'system' | 'light' | 'dark'
+export type Theme = 'default' | 'dark'
 
 let markdownStyleEl: HTMLStyleElement | null = null
 
@@ -36,7 +29,6 @@ function applyTheme(theme: Theme): void {
   applyMarkdownTheme(theme)
 }
 
-// Applies `pref`, persists it, and returns the resolved Theme token.
 export function applyThemePreference(pref: ThemePreference): Theme {
   const theme = resolveTheme(pref)
   applyTheme(theme)
@@ -44,13 +36,10 @@ export function applyThemePreference(pref: ThemePreference): Theme {
   return theme
 }
 
-// Call once at startup. Applies the saved preference, registers an OS-change
-// listener that only fires when the preference is 'system', and returns the
-// initial resolved Theme so the caller can initialize Mermaid immediately.
+// Call once at startup; follows OS changes while the preference is 'system'.
 export function detectTheme(): Theme {
   const pref = getThemePreference()
-  // Persist the explicit default so subsequent `getThemePreference` calls
-  // (and the inline boot script's lookup) see a concrete value.
+  // Store the default so later reads (and the boot script) see a concrete value.
   if (!hasThemePreference()) {
     setThemePreference(pref)
   }
@@ -58,7 +47,6 @@ export function detectTheme(): Theme {
   applyTheme(theme)
 
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-    // OS changes only affect the app when the user hasn't pinned a manual theme.
     if (getThemePreference() !== 'system') return
     const newTheme = resolveTheme('system')
     applyTheme(newTheme)

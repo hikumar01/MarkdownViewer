@@ -13,6 +13,9 @@ export default defineConfig({
         settings: {
           disableJavaScriptFileLoading: true,
           disableCSSFileLoading: true,
+          // index.html links app.css; treat the skipped load as loaded
+          // instead of logging an error for every launch.
+          handleDisabledFileLoadingAsSuccess: true,
           navigation: {
             disableMainFrameNavigation: true,
             disableChildFrameNavigation: true,

@@ -1,11 +1,11 @@
-import { describe, it, expect, beforeEach } from 'vitest'
-import { initToc, isTocVisible, toggleToc, updateToc, clearToc } from '../events/toc'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { initToc, isTocVisible, toggleToc, updateToc, clearToc, refreshTocVisibility } from '../features/toc'
 
 beforeEach(() => {
   localStorage.clear()
   document.body.innerHTML = '<div id="app"></div>'
-  // updateToc relies on IntersectionObserver; provide a no-op stub.
-  ;(globalThis as any).IntersectionObserver = class {
+  // updateToc needs an IntersectionObserver.
+  vi.stubGlobal('IntersectionObserver', class {
     observe(): void {}
     unobserve(): void {}
     disconnect(): void {}
@@ -13,7 +13,11 @@ beforeEach(() => {
     root = null
     rootMargin = ''
     thresholds = []
-  }
+  })
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
 })
 
 describe('isTocVisible', () => {
@@ -39,8 +43,7 @@ describe('isTocVisible', () => {
 
 describe('initToc / toggleToc', () => {
   it('creates the panel but keeps it hidden until a document loads', () => {
-    // No file is open at init, so the panel is hidden regardless of the saved
-    // preference; updateToc applies the real visibility once a file is loaded.
+    // Hidden at init whatever the preference; updateToc applies it once a file loads.
     initToc()
     const panel = document.getElementById('toc')!
     expect(panel).not.toBeNull()
@@ -118,5 +121,20 @@ describe('updateToc / clearToc', () => {
     // With no document, the panel must not linger on screen.
     expect(document.getElementById('toc')!.classList.contains('toc-visible')).toBe(false)
     expect(document.getElementById('app')!.classList.contains('toc-open')).toBe(false)
+  })
+})
+
+describe('refreshTocVisibility', () => {
+  it('reapplies the saved preference, but only while a Markdown document is open', () => {
+    initToc()
+    const panel = document.getElementById('toc')!
+    localStorage.setItem('toc', 'open')
+    refreshTocVisibility(false)
+    expect(panel.classList.contains('toc-visible')).toBe(false)
+    refreshTocVisibility(true)
+    expect(panel.classList.contains('toc-visible')).toBe(true)
+    localStorage.setItem('toc', 'closed')
+    refreshTocVisibility(true)
+    expect(panel.classList.contains('toc-visible')).toBe(false)
   })
 })

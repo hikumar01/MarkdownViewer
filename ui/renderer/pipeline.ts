@@ -11,26 +11,14 @@ import { visit } from 'unist-util-visit'
 import type { Plugin, Processor } from 'unified'
 import type { Root as HastRoot, Element } from 'hast'
 import { sanitizeOptions } from './sanitize'
-import { resolveImageSrc } from './resolvePath'
+import { localImageUrl, resolveImageSrc } from './resolvePath'
 import { collectBundlePlugins, defaultEnabledBundles } from './bundles'
 import type { BundleId } from './bundles'
 
-// ---------------------------------------------------------------------------
-// rehypeExtractMermaid
-// ---------------------------------------------------------------------------
+const PASSTHROUGH_PREFIXES = ['data:', 'blob:'] as const
 
-// WHY this is a rehype plugin (not a remark plugin): the mdast-util-to-hast
-// `applyData` path (hName/hProperties/hChildren on MDAST nodes) wraps rather
-// than replaces the default code handler's <pre>, producing <pre><pre><code>>
-// double-nesting. Working at the HAST level after remarkRehype avoids this
-// entirely — we find the <pre><code class="language-mermaid"> that remarkRehype
-// already produced, strip the language class, and add mermaid-source to the <pre>.
-//
-// WHY placement after rehypeRaw: rehypeRaw can materialise raw-HTML code blocks;
-// processing after it ensures we catch those too.
-//
-// WHY Shiki never sees mermaid blocks: by the time rehypeShiki runs, the <pre>
-// has class="mermaid-source" (not "language-mermaid"), so Shiki ignores it.
+// Rehype, not remark: hName/hProperties on mdast wrap the default <pre> instead
+// of replacing it, yielding <pre><pre><code>.
 const rehypeExtractMermaid: Plugin<[], HastRoot> = () => {
   return (tree: HastRoot): void => {
     visit(tree, 'element', (node: Element) => {
@@ -43,7 +31,6 @@ const rehypeExtractMermaid: Plugin<[], HastRoot> = () => {
       const classes = (code.properties?.className as string[] | undefined) ?? []
       if (!classes.includes('language-mermaid')) return
 
-      // Move the mermaid marker up to <pre>, remove it from <code>.
       code.properties = {
         ...code.properties,
         className: classes.filter((c) => c !== 'language-mermaid'),
@@ -53,28 +40,14 @@ const rehypeExtractMermaid: Plugin<[], HastRoot> = () => {
   }
 }
 
-// ---------------------------------------------------------------------------
-// rehypeResolveImages
-// ---------------------------------------------------------------------------
-
-const PASSTHROUGH_PREFIXES = [
-  'data:',
-  'blob:',
-] as const
-
 function isInlineImageSource(src: string): boolean {
   return PASSTHROUGH_PREFIXES.some((prefix) => src.startsWith(prefix))
 }
 
-// WHY basePath comes from file.data rather than a plugin option: each processor
-// is frozen and cached per enabled-bundle set (see buildProcessor/getProcessor
-// below). Per-render state like basePath is passed through VFile.data so a frozen
-// processor can be shared across every call that uses the same bundle set.
-//
-// WHY we rewrite to markdownviewer://: the custom protocol handler in Rust serves
-// local files securely. file:// would expose any local file path to untrusted
-// markdown content — markdownviewer:// applies canonicalization and is_file() guards
-// before serving any bytes (see protocol.rs).
+// basePath comes via file.data, not a plugin option, so one frozen processor
+// serves every document. Rewrites to markdownviewer://, which serves only
+// canonicalized image files under the document's directory (protocol.rs);
+// file:// would expose any local path to untrusted markdown.
 const rehypeResolveImages: Plugin<[], HastRoot> = () => {
   return (tree: HastRoot, file): void => {
     const basePath = (file.data['basePath'] as string | undefined) ?? ''
@@ -88,60 +61,38 @@ const rehypeResolveImages: Plugin<[], HastRoot> = () => {
         delete node.properties.src
         return
       }
-      node.properties.src = `markdownviewer://${resolved}`
+      node.properties.src = localImageUrl(resolved)
     })
   }
 }
 
-// ---------------------------------------------------------------------------
-// processor
-// ---------------------------------------------------------------------------
-
-// Assembles a frozen unified processor for a given set of enabled bundles.
-// Bundle remark plugins are inserted after remarkGfm (mdast, before the hast
-// conversion); bundle rehype plugins after rehypeSlug and before rehypeSanitize
-// so any HTML they emit is still sanitized. freeze() lets unified optimise the
-// chain so process() is allocation-free on repeated calls; basePath is passed
-// per-call via VFile.data (see rehypeResolveImages above).
 function buildProcessor(enabled: readonly BundleId[]): Processor {
   const { remark: bundleRemark, rehype: bundleRehype } = collectBundlePlugins(enabled)
   return unified()
     .use(remarkParse)
     .use(remarkGfm)
     .use(bundleRemark)
-    // allowDangerousHtml: true lets raw `html` nodes from author-written HTML in
-    // markdown survive as raw HAST nodes into the next step (rehype-raw).
+    // Keep author HTML as raw nodes; rehypeRaw parses them so rehypeSanitize can vet them.
     .use(remarkRehype, { allowDangerousHtml: true })
-    // rehype-raw parses raw HAST nodes (from inline HTML in markdown) into proper
-    // HAST elements so rehypeSanitize can sanitize them rather than silently drop them.
-    // WHY this placement: after remarkRehype but before rehypeExtractMermaid so that
-    // <img> tags and code blocks written as raw HTML are also caught.
+    // Before the mermaid/image passes so raw-HTML code blocks and <img> are handled too.
     .use(rehypeRaw)
-    // Promote <pre><code class="language-mermaid"> → <pre class="mermaid-source"><code>
-    // so Shiki skips it and renderMermaidBlocks() can find it by class.
+    // The mermaid-source class makes Shiki skip the block and lets renderMermaidBlocks find it.
     .use(rehypeExtractMermaid)
     .use(rehypeResolveImages)
-    // Generate id attributes on h1-h6 for in-page anchor navigation.
-    // Must run before rehypeSanitize, which allows id only on headings.
+    // Before rehypeSanitize, which allows id only on headings.
     .use(rehypeSlug)
+    // Before rehypeSanitize so any HTML a bundle emits is sanitized.
     .use(bundleRehype)
-    // Sanitize BEFORE Shiki: Shiki runs on code elements that sanitize has
-    // already vetted. Shiki's style= output on <span>/<pre> is unsanitized but
-    // intentionally allowed — sanitizeOptions adds 'style' to the allow-list
-    // specifically for those elements (see sanitize.ts).
+    // Before Shiki, so Shiki only highlights vetted code and its inline styles survive.
     .use(rehypeSanitize, sanitizeOptions)
-    // Dual-theme: emits CSS custom properties per <span> so switching themes
-    // is a CSS variable toggle with no code-block re-render (see architecture.md#syntax-highlighter-shiki).
+    // Dual theme via CSS variables, so a theme switch needs no re-render.
     .use(rehypeShiki, { themes: { light: 'github-light', dark: 'github-dark' } })
-    // No allowDangerousHtml needed: rehype-raw has already materialized all raw
-    // nodes; rehypeSanitize has stripped anything malicious; no raw HAST nodes remain.
+    // No allowDangerousHtml: rehypeRaw left no raw nodes.
     .use(rehypeStringify)
     .freeze() as unknown as Processor
 }
 
-// One frozen processor per enabled-bundle set, keyed by the sorted ids. Toggling
-// bundles rebuilds (and caches) a new processor rather than mutating an existing
-// one — plugin chains are immutable once frozen.
+// Frozen chains are immutable, so each enabled-bundle set gets its own processor.
 const processorCache = new Map<string, Processor>()
 
 function getProcessor(enabled: readonly BundleId[]): Processor {
@@ -159,6 +110,16 @@ export async function renderMarkdown(
   basePath: string,
   enabledBundles: readonly BundleId[] = defaultEnabledBundles(),
 ): Promise<string> {
+  // Shiki's WASM loader calls Response.bytes(), which older WebViews lack.
+  if (typeof Response.prototype.bytes !== 'function') {
+    Object.defineProperty(Response.prototype, 'bytes', {
+      configurable: true,
+      writable: true,
+      value: async function (this: Response): Promise<Uint8Array> {
+        return new Uint8Array(await this.arrayBuffer())
+      },
+    })
+  }
   const file = await getProcessor(enabledBundles).process({ value: content, data: { basePath } })
   return String(file)
 }

@@ -2,6 +2,7 @@ node_modules
 dist
 .DS_Store
 .claude/
+__pycache__/
 
 # Build artifacts — Cargo builds into app/target; this pattern matches it at any depth.
 target

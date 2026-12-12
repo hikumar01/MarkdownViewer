@@ -1,6 +1,5 @@
-// Node 25+ ships a built-in `localStorage` global that's incomplete (no .clear,
-// no length, no key()). It also pre-empts whatever happy-dom would install.
-// Replace it with a simple in-memory Storage that matches the DOM spec.
+// Node 25+'s built-in localStorage lacks clear/length/key and pre-empts happy-dom's,
+// so install a spec-compliant in-memory Storage.
 
 class MemoryStorage implements Storage {
   private store = new Map<string, string>()

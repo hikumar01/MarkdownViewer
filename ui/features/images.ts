@@ -1,6 +1,4 @@
-// Wraps every rendered <img> so load/error states can be styled, and swaps a
-// broken image for a placeholder. Extracted from main.ts to keep image DOM
-// concerns out of the file-loading orchestration.
+// Wraps each <img> so load states can be styled; broken images become placeholders.
 
 export function attachImageHandlers(container: HTMLElement): void {
   for (const img of container.querySelectorAll<HTMLImageElement>('img')) {

@@ -15,7 +15,7 @@ function setupClipboardStub(): { writes: string[]; restore: () => void; fail?: (
       return Promise.resolve()
     },
   }
-  const orig = (globalThis as any).navigator?.clipboard
+  const orig = navigator.clipboard
   Object.defineProperty(globalThis.navigator, 'clipboard', {
     configurable: true,
     get: () => stub,

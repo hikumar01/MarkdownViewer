@@ -31,22 +31,19 @@ describe('AppState', () => {
     a.history.push('/one.md')
     a.history.push('/two.md')
     expect(a.history.canBack).toBe(true)
-    // b must be untouched by mutations to a.
     expect(b.history.canBack).toBe(false)
   })
 
   it('tracks a full edit session lifecycle via its mutable fields', () => {
     const app = new AppState()
-    // Open a file.
     app.filePath = '/docs/readme.md'
     app.basePath = '/docs/'
     app.sourceText = '# Title'
-    // Enter edit mode and make a change.
     app.editMode = true
     app.dirty = true
     expect(app.editMode).toBe(true)
     expect(app.dirty).toBe(true)
-    // Save resets the baseline and clears dirty.
+    // Save.
     app.sourceText = '# Title\n\nbody'
     app.dirty = false
     expect(app.dirty).toBe(false)

@@ -1,39 +1,43 @@
 #!/usr/bin/env python3
-"""
-Markdown Viewer setup script — checks local tooling, installs missing package
-manager support where possible, then prepares the Tauri workspace.
+"""Prepare a Markdown Viewer development checkout on macOS or Windows.
 
 Usage:
-    python3 setup.py          # full setup
-    python3 setup.py --check  # check prereqs without installing anything
+    python3 setup.py                  Check tools, install dependencies, build the UI.
+    python3 setup.py --check          Only check tools; exit 1 if any is missing.
+    python3 setup.py --install-tools  Also install a missing Rust or pnpm (user-level).
 
-What this does:
-    1. Checks Python, Rust, Node.js, pnpm, and platform prerequisites
-    2. Enables pnpm through Corepack when pnpm is missing
-    3. pnpm install  — JavaScript dependencies for the Vite/WebView frontend
-    4. cargo fetch   — Rust dependencies from app/Cargo.toml
-    5. pnpm build    — compiles ui/ into dist/ so standalone cargo tooling works
-                                         (for example IDE / rust-analyzer support)
+Steps:
+    1. Check Python 3.8+, platform tools (Xcode Command Line Tools on macOS;
+       a WebView2 and MSVC reminder on Windows), then Rust, Node.js and pnpm.
+    2. With --install-tools only: install Rust with rustup and pnpm with
+       Corepack (npm as a fallback). Nothing is installed globally otherwise.
+    3. Install dependencies exactly as locked: pnpm install --frozen-lockfile,
+       then cargo fetch --locked.
+    4. Run pnpm build, so dist/ exists for standalone cargo commands and IDEs.
 
-  App icons are generated automatically from icons/icon.svg the first time
-  `cargo build` runs (via build.rs). No manual step required.
+Pinned versions come from .node-version, the packageManager field in
+package.json and app/rust-toolchain.toml. Rust and Node.js may be newer; pnpm
+must match exactly. Running rustc inside app/ lets rustup fetch the pinned
+toolchain, even with --check. Exit code: 0 on success, 1 on any failure.
 """
 
+from __future__ import annotations
+
 import argparse
+import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-# ---------------------------------------------------------------------------
-# Terminal colours (no external deps)
-# ---------------------------------------------------------------------------
 
 _COLOUR = sys.stdout.isatty()
 
 def _c(code: str, text: str) -> str:
+    """Wrap text in an ANSI colour when stdout is a terminal."""
     return f"\033[{code}m{text}\033[0m" if _COLOUR else text
 
 def ok(msg: str)   -> None: print(_c("32", f"  ✓  {msg}"))
@@ -42,9 +46,6 @@ def warn(msg: str) -> None: print(_c("33", f"  !  {msg}"))
 def fail(msg: str) -> None: print(_c("31", f"  ✗  {msg}"), file=sys.stderr)
 def hdr(msg: str)  -> None: print(_c("1",  f"\n{msg}"))
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 WINDOWS = platform.system() == "Windows"
 MACOS   = platform.system() == "Darwin"
@@ -52,34 +53,43 @@ MACOS   = platform.system() == "Darwin"
 ROOT = Path(__file__).resolve().parent
 APP  = ROOT / "app"
 
-MIN_NODE_MAJOR = 22
-MIN_PNPM_MAJOR = 9
-PINNED_PNPM_VERSION = "11.1.2"
-MIN_RUST_MINOR = 77  # 1.77
+PINNED_NODE_VERSION = (ROOT / ".node-version").read_text().strip()
+PINNED_PNPM_VERSION = json.loads((ROOT / "package.json").read_text())["packageManager"].split("@")[1]
+PINNED_RUST_VERSION = re.search(
+    r'^\s*channel\s*=\s*"([^"]+)"',
+    (APP / "rust-toolchain.toml").read_text(),
+    re.MULTILINE,
+).group(1)
 
 
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, **kwargs)
+    """Run a command, capturing text output by default.
+
+    On Windows the executable is resolved first, so .cmd shims such as pnpm.cmd
+    run without a shell.
+    """
+    if WINDOWS:
+        executable = which(cmd[0])
+        if executable:
+            cmd = [executable, *cmd[1:]]
+    kwargs.setdefault("capture_output", True)
+    kwargs.setdefault("text", True)
+    return subprocess.run(cmd, **kwargs)
 
 
 def version_tuple(v: str) -> tuple[int, ...]:
-    """Parse '1.77.2' → (1, 77, 2). Ignores non-numeric suffixes."""
-    parts = []
-    for seg in v.split("."):
-        digits = "".join(c for c in seg if c.isdigit())
-        if digits:
-            parts.append(int(digits))
-    return tuple(parts)
+    """Parse "[v]X.Y.Z"; unparseable input returns (), which sorts as too old."""
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", v.strip())
+    return tuple(map(int, match.groups())) if match else ()
 
 
 def which(cmd: str) -> str | None:
+    """Locate an executable on PATH; a separate function so tests can stub it."""
     return shutil.which(cmd)
 
-# ---------------------------------------------------------------------------
-# Prerequisite checks
-# ---------------------------------------------------------------------------
 
 def check_python() -> bool:
+    """Require Python 3.8 or newer."""
     major, minor = sys.version_info[:2]
     if (major, minor) < (3, 8):
         fail(f"Python 3.8+ required, found {major}.{minor}")
@@ -89,25 +99,30 @@ def check_python() -> bool:
 
 
 def check_rust() -> bool:
+    """Require rustc at the pinned version or newer, and a working cargo."""
     rustc = which("rustc")
     if not rustc:
         return False
-    res = run(["rustc", "--version"])
+    res = run(["rustc", "--version"], cwd=str(APP))
     if res.returncode != 0:
         return False
-    # "rustc 1.77.2 (…)"
+    # "rustc 1.100.1 (…)"
     parts = res.stdout.split()
     if len(parts) < 2:
         return False
     v = version_tuple(parts[1])
-    if len(v) < 2 or v[0] < 1 or (v[0] == 1 and v[1] < MIN_RUST_MINOR):
-        warn(f"Rust {parts[1]} found — 1.{MIN_RUST_MINOR}+ required")
+    if v < version_tuple(PINNED_RUST_VERSION):
+        warn(f"Rust {parts[1]} found — {PINNED_RUST_VERSION}+ required")
+        return False
+    if not which("cargo") or run(["cargo", "--version"], cwd=str(APP)).returncode != 0:
+        warn("Cargo is missing or cannot run; repair the Rust toolchain")
         return False
     ok(f"Rust {parts[1]}")
     return True
 
 
 def check_node() -> bool:
+    """Require Node.js at the pinned version or newer."""
     node = which("node")
     if not node:
         return False
@@ -115,14 +130,15 @@ def check_node() -> bool:
     if res.returncode != 0:
         return False
     v = version_tuple(res.stdout.strip().lstrip("v"))
-    if not v or v[0] < MIN_NODE_MAJOR:
-        warn(f"Node.js {res.stdout.strip()} found — {MIN_NODE_MAJOR}+ required")
+    if v < version_tuple(PINNED_NODE_VERSION):
+        warn(f"Node.js {res.stdout.strip()} found — {PINNED_NODE_VERSION}+ required")
         return False
     ok(f"Node.js {res.stdout.strip()}")
     return True
 
 
 def check_pnpm() -> bool:
+    """Require exactly the pinned pnpm version."""
     pm = which("pnpm")
     if not pm:
         return False
@@ -130,18 +146,18 @@ def check_pnpm() -> bool:
     if res.returncode != 0:
         return False
     v = version_tuple(res.stdout.strip())
-    if not v or v[0] < MIN_PNPM_MAJOR:
-        warn(f"pnpm {res.stdout.strip()} found — {MIN_PNPM_MAJOR}+ required")
+    if v != version_tuple(PINNED_PNPM_VERSION):
+        warn(f"pnpm {res.stdout.strip()} found — pinned {PINNED_PNPM_VERSION} required")
         return False
     ok(f"pnpm {res.stdout.strip()}")
     return True
 
 
 def check_platform_deps() -> bool:
-    """Warn about platform-specific requirements that can't be auto-installed."""
+    """Check tools that cannot be installed automatically; fail on unsupported OSes."""
     if MACOS:
-        res = run(["xcode-select", "-p"])
-        if res.returncode != 0:
+        res = run(["xcode-select", "-p"]) if which("xcode-select") else None
+        if res is None or res.returncode != 0:
             warn("Xcode Command Line Tools not found")
             info("Run:  xcode-select --install")
             return False
@@ -149,26 +165,37 @@ def check_platform_deps() -> bool:
     if WINDOWS:
         info("Windows: ensure WebView2 Runtime and MSVC Build Tools are installed")
         info("See https://v2.tauri.app/start/prerequisites/ for details")
+    if not MACOS and not WINDOWS:
+        fail("This setup script supports macOS and Windows; Linux packaging is not validated.")
+        return False
     return True
 
-# ---------------------------------------------------------------------------
-# Installers
-# ---------------------------------------------------------------------------
 
 def install_rust() -> bool:
+    """Install the pinned Rust toolchain with rustup (macOS; Windows needs rustup-init.exe)."""
     info("Installing Rust via rustup …")
     if WINDOWS:
         fail("Automated Rust install not supported on Windows via this script")
         info("Download rustup-init.exe from https://rustup.rs and run it")
         return False
+    if which("rustup"):
+        res = subprocess.run(["rustup", "toolchain", "install", PINNED_RUST_VERSION], cwd=str(APP))
+        return res.returncode == 0
+    if not which("curl"):
+        fail("curl is required for automatic rustup installation; install Rust from https://rustup.rs")
+        return False
+    script = run(["curl", "--proto", "=https", "--tlsv1.2", "-sSf", "https://sh.rustup.rs"])
+    if script.returncode != 0:
+        fail("Could not download the official rustup installer")
+        return False
     res = subprocess.run(
-        ["sh", "-c", "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y"],
-        cwd=str(ROOT),
+        ["sh", "-s", "--", "-y", "--default-toolchain", PINNED_RUST_VERSION],
+        input=script.stdout, text=True, cwd=str(ROOT),
     )
     if res.returncode != 0:
         fail("Rust installation failed")
         return False
-    # Add cargo bin to PATH for this process
+    # Lets the re-check find rustc without a new shell.
     cargo_bin = Path.home() / ".cargo" / "bin"
     os.environ["PATH"] = str(cargo_bin) + os.pathsep + os.environ.get("PATH", "")
     ok("Rust installed — restart your shell or run: source ~/.cargo/env")
@@ -176,30 +203,32 @@ def install_rust() -> bool:
 
 
 def install_pnpm() -> bool:
+    """Activate the pinned pnpm with Corepack, or install it with npm."""
     info("Enabling pnpm via corepack …")
-    res = run(["corepack", "enable"])
-    if res.returncode != 0:
+    res = run(["corepack", "enable"]) if which("corepack") else None
+    if res is None or res.returncode != 0:
         info("corepack enable failed; trying npm install -g pnpm …")
-        res = run(["npm", "install", "-g", "pnpm"])
+        if not which("npm"):
+            fail("Neither working Corepack nor npm is available; install the pinned pnpm manually")
+            return False
+        res = run(["npm", "install", "-g", f"pnpm@{PINNED_PNPM_VERSION}"])
         if res.returncode != 0:
             fail("Could not install pnpm automatically")
-            info("Run manually:  npm install -g pnpm")
+            info(f"Run manually:  npm install -g pnpm@{PINNED_PNPM_VERSION}")
             return False
     else:
         prepared = run(["corepack", "prepare", f"pnpm@{PINNED_PNPM_VERSION}", "--activate"])
         if prepared.returncode != 0:
-            warn(f"Corepack enabled, but pnpm@{PINNED_PNPM_VERSION} activation failed")
-            info("The packageManager field in package.json will still request the pinned pnpm version")
+            fail(f"Corepack could not activate pnpm@{PINNED_PNPM_VERSION}")
+            return False
     ok("pnpm installed")
     return True
 
-# ---------------------------------------------------------------------------
-# Dependency fetch
-# ---------------------------------------------------------------------------
 
 def pnpm_install() -> bool:
+    """Install JavaScript dependencies exactly as locked."""
     hdr("Installing JavaScript dependencies")
-    res = subprocess.run(["pnpm", "install"], cwd=str(ROOT))
+    res = run(["pnpm", "install", "--frozen-lockfile"], cwd=str(ROOT), capture_output=False)
     if res.returncode != 0:
         fail("pnpm install failed")
         return False
@@ -208,8 +237,9 @@ def pnpm_install() -> bool:
 
 
 def cargo_fetch() -> bool:
+    """Download Rust crates exactly as locked."""
     hdr("Fetching Rust crates")
-    res = subprocess.run(["cargo", "fetch"], cwd=str(APP))
+    res = run(["cargo", "fetch", "--locked"], cwd=str(APP), capture_output=False)
     if res.returncode != 0:
         fail("cargo fetch failed")
         return False
@@ -220,11 +250,7 @@ def cargo_fetch() -> bool:
 def frontend_build() -> bool:
     """Build the frontend so dist/ exists for standalone cargo build / IDE support."""
     hdr("Building frontend (creates dist/ for cargo build)")
-    dist = ROOT / "dist"
-    if dist.exists() and any(dist.iterdir()):
-        ok("dist/ already exists — skipping frontend build")
-        return True
-    res = subprocess.run(["pnpm", "build"], cwd=str(ROOT))
+    res = run(["pnpm", "build"], cwd=str(ROOT), capture_output=False)
     if res.returncode != 0:
         fail("pnpm build failed")
         return False
@@ -232,24 +258,21 @@ def frontend_build() -> bool:
     return True
 
 
-
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
-
 def main() -> int:
+    """Run the checks, then install and build unless --check; return the exit code."""
     parser = argparse.ArgumentParser(description="markdownviewer environment setup")
     parser.add_argument(
         "--check", action="store_true",
-        help="Check prerequisites only, do not install anything",
+        help="Check prerequisites only; installs no dependencies (rustup may fetch the pinned toolchain)",
     )
+    parser.add_argument("--install-tools", action="store_true",
+                        help="Allow installing missing Rust/pnpm tooling (may change user-level tools)")
     args = parser.parse_args()
 
     hdr("markdownviewer — environment check")
 
-    # Python is already running so just report version
-    check_python()
-    check_platform_deps()
+    has_python = check_python()
+    has_platform = check_platform_deps()
 
     hdr("Checking prerequisites")
 
@@ -258,7 +281,7 @@ def main() -> int:
     has_pnpm = check_pnpm()
 
     if args.check:
-        all_ok = has_rust and has_node and has_pnpm
+        all_ok = has_python and has_platform and has_rust and has_node and has_pnpm
         print()
         if all_ok:
             ok("All prerequisites satisfied. Run  pnpm dev  to start.")
@@ -266,7 +289,16 @@ def main() -> int:
             fail("Some prerequisites are missing (see above).")
         return 0 if all_ok else 1
 
-    # Install missing tools
+    if not has_python or not has_platform:
+        return 1
+    if not has_node:
+        fail(f"Node.js {PINNED_NODE_VERSION}+ required — select your installed runtime or install from https://nodejs.org")
+        return 1
+    if (not has_rust or not has_pnpm) and not args.install_tools:
+        fail("Required tools are missing or incompatible. Select installed versions, or rerun with --install-tools.")
+        return 1
+
+    # Tool installation is opt-in; dependency installation stays repository-local.
     hdr("Installing missing prerequisites")
 
     if not has_rust:
@@ -278,10 +310,6 @@ def main() -> int:
             info("Open a new terminal and re-run setup.py, or run: source ~/.cargo/env")
             return 1
 
-    if not has_node:
-        fail("Node.js not found — please install Node.js 22+ from https://nodejs.org")
-        return 1
-
     if not has_pnpm:
         if not install_pnpm():
             return 1
@@ -289,7 +317,6 @@ def main() -> int:
             fail("pnpm installed but not found in PATH. Open a new terminal and retry.")
             return 1
 
-    # Fetch dependencies and build
     if not pnpm_install():
         return 1
 
@@ -299,7 +326,6 @@ def main() -> int:
     if not frontend_build():
         return 1
 
-    # Done
     print()
     print(_c("1;32", "  Setup complete!"))
     print()

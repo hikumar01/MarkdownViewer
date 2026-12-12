@@ -10,7 +10,7 @@ export function setStorageItem(key: string, value: string): void {
   try {
     localStorage.setItem(key, value)
   } catch {
-    // Persistence is best-effort; rendering should continue if storage is unavailable.
+    // Best-effort: storage may be unavailable.
   }
 }
 
@@ -18,6 +18,6 @@ export function removeStorageItem(key: string): void {
   try {
     localStorage.removeItem(key)
   } catch {
-    // Persistence is best-effort; rendering should continue if storage is unavailable.
+    // Best-effort: storage may be unavailable.
   }
 }
