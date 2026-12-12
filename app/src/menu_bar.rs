@@ -1,20 +1,12 @@
 //! The native menu bar, declared in one place.
 //!
-//! Every app-defined item is a `Spec`: its id, label, shortcut, what a click
-//! does, and rules that decide from `Facts` whether it is enabled or checked.
-//! `layout` places the specs for each platform. `build` creates the menu from
-//! it, `handle_click` dispatches clicks by id, and `apply` re-evaluates every
-//! rule whenever a fact changes.
+//! Each item is a `Spec` whose rules derive enabled/checked state from `Facts`;
+//! `layout` places specs per platform and `apply` re-evaluates them on change.
+//! A new frontend fact goes in `ShellReport`, `ui/shellReport.ts` and
+//! `ui/__tests__/fixtures/shell-report.json`.
 //!
-//! To add an item: declare its `Spec` and place it in `layout` (an unplaced
-//! spec is dead code, which clippy rejects). If its rule needs a new fact from
-//! the frontend, add the field to `ShellReport` here, in `ui/shellReport.ts`
-//! and in `ui/__tests__/fixtures/shell-report.json`.
-//!
-//! Items that don't apply right now are disabled, not hidden: menus keep their
-//! shape and shortcuts stay discoverable (platform guidelines), and on macOS
-//! Cmd+X/C/V only reach text fields while those items are in the menu. Only
-//! the build type and platform decide which items exist.
+//! Inapplicable items are disabled, not hidden: menus keep their shape, and on
+//! macOS Cmd+X/C/V only reach text fields while those items exist.
 
 use std::sync::{Mutex, MutexGuard};
 
@@ -53,16 +45,15 @@ pub enum DocumentKind {
     Text,
 }
 
-/// What the frontend reports through `sync_shell` (`ui/shellReport.ts`).
-/// Every field is required and unknown fields are rejected, so the two sides
-/// cannot drift apart silently.
+/// Sent by `sync_shell`. All fields are required and unknown ones rejected, so
+/// Rust and the frontend cannot drift apart silently.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShellReport {
     // deserialize_with makes the Option required: `null`, not missing.
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub document: Option<DocumentKind>,
-    /// Also read by the quit guard: quitting asks first while it is true.
+    /// Also makes quitting ask first.
     pub dirty: bool,
     pub edit_mode: bool,
     pub can_back: bool,
@@ -75,12 +66,11 @@ pub struct ShellReport {
     pub typing: bool,
 }
 
-/// Everything the rules read: the frontend's report and what Rust knows itself.
+/// Rule inputs: the frontend's report plus Rust-side window state.
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
     pub report: ShellReport,
-    /// The window is on screen. On macOS closing it only hides it, and a
-    /// hidden or minimized window has nothing for document commands to act on.
+    /// Hidden (macOS close) or minimized windows disable document commands.
     pub window_shown: bool,
     /// False while a native dialog (or another app) has focus.
     pub window_focused: bool,
@@ -100,8 +90,7 @@ impl Facts {
         self.window_shown && self.report.has_folder
     }
 
-    /// Text commands act on the focused text field, including those of a
-    /// native dialog (Open, Save As) while it has focus.
+    /// Includes a focused native dialog's text fields (Open, Save As).
     fn can_edit_text(&self) -> bool {
         self.window_shown && (self.report.typing || !self.window_focused)
     }
@@ -112,9 +101,8 @@ impl Facts {
     }
 }
 
-/// Edit commands that act on the focused text. They must be muda's predefined
-/// items to work in the webview's text fields on macOS, and those can't be
-/// disabled, so a disabled one is swapped for a plain item that looks the same.
+/// Only muda's predefined items reach webview text fields on macOS, and they
+/// can't be disabled, so a disabled one is swapped for a look-alike plain item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TextCommand {
     Undo,
@@ -138,12 +126,10 @@ impl TextCommand {
     }
 }
 
-/// What a click does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Action {
-    /// Sends the event to the frontend.
     Emit(&'static str),
-    /// Shows the window first: the command opens something or asks first.
+    /// Shows the window first, since the command opens UI or asks first.
     ShowAndEmit(&'static str),
     SetTheme(Theme),
     /// Handled natively by the focused text field.
@@ -161,8 +147,6 @@ pub struct Spec {
     /// Makes it a check item.
     checked: Option<fn(&Facts) -> bool>,
 }
-
-// --- Items ---------------------------------------------------------------
 
 static OPEN_FILE: Spec = Spec {
     id: "open-file",
@@ -188,7 +172,7 @@ static SAVE: Spec = Spec {
     enabled: |f| f.has_document() && f.report.dirty,
     checked: None,
 };
-// Enabled for any open document, so it can be written to a new location.
+// Enabled even when clean, to write a copy elsewhere.
 static SAVE_AS: Spec = Spec {
     id: "save-as-file",
     label: "Save As…",
@@ -214,7 +198,7 @@ static CLOSE_FOLDER: Spec = Spec {
     checked: None,
 };
 
-// Maintenance: every item except Clear Recent Items asks first in the frontend.
+// All but Clear Recent Items confirm in the frontend, hence ShowAndEmit.
 static CLEAR_RECENT_ITEMS: Spec = Spec {
     id: "clear-recent-items",
     label: "Clear Recent Items",
@@ -376,7 +360,7 @@ static THEME_DARK: Spec = Spec {
     enabled: |_| true,
     checked: Some(|f| f.report.theme == Theme::Dark),
 };
-// Debug builds only: the Web Inspector, with each platform's browser shortcut.
+// Each platform's usual browser devtools shortcut.
 #[cfg(debug_assertions)]
 static DEVTOOLS: Spec = Spec {
     id: "devtools",
@@ -390,8 +374,6 @@ static DEVTOOLS: Spec = Spec {
     enabled: |_| true,
     checked: None,
 };
-
-// --- Layout --------------------------------------------------------------
 
 /// macOS-only system items.
 #[derive(Clone, Copy, Debug)]
@@ -425,12 +407,10 @@ impl Native {
     }
 }
 
-/// The commit this binary was built from (see `build.rs`); `None` outside a
-/// git checkout.
+/// Set by build.rs; `None` outside a git checkout.
 const BUILD_COMMIT: Option<&str> = option_env!("MARKDOWNVIEWER_COMMIT");
 
-/// The About panel reads "Version 0.1.0 (a1b2c3d)": the version from the
-/// bundle, then the commit. Without a commit macOS shows the bundle's
+/// About reads "Version 0.1.0 (a1b2c3d)"; without a commit macOS falls back to
 /// `CFBundleVersion`, which Tauri sets to the version.
 fn about_metadata() -> Option<AboutMetadata<'static>> {
     BUILD_COMMIT.map(|commit| AboutMetadata {
@@ -444,11 +424,11 @@ enum Entry {
     Separator,
     Native(Native),
     Submenu(&'static str, Vec<Entry>),
-    /// File → Open Recent; `sync_recent_menu` rebuilds its contents.
+    /// Contents are rebuilt by `sync_recent_menu`.
     OpenRecent,
 }
 
-/// The top-level menus and their entries on this platform.
+/// Top-level menus for this platform.
 fn layout() -> Vec<(&'static str, Vec<Entry>)> {
     use Entry::{Item, Native as N, OpenRecent, Separator, Submenu};
     let maintenance = Submenu(
@@ -528,7 +508,7 @@ fn layout() -> Vec<(&'static str, Vec<Entry>)> {
     }
 }
 
-/// Every spec placed in this platform's layout, in menu order.
+/// Specs in this platform's layout, in menu order.
 fn specs() -> Vec<&'static Spec> {
     fn walk(entries: &[Entry], out: &mut Vec<&'static Spec>) {
         for entry in entries {
@@ -545,8 +525,6 @@ fn specs() -> Vec<&'static Spec> {
     }
     out
 }
-
-// --- Native state ----------------------------------------------------------
 
 /// An item as created in the menu.
 struct Built {
@@ -595,7 +573,6 @@ impl Built {
     }
 }
 
-/// The frontend's last report and the menu items built from the layout.
 #[derive(Default)]
 pub struct ShellState {
     report: Mutex<ShellReport>,
@@ -620,7 +597,6 @@ impl ShellState {
     }
 }
 
-/// Creates the menu bar from `layout`, with every item's state applied.
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     fn append(
         app: &AppHandle,
@@ -710,9 +686,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Re-evaluates every item's rules against the current facts. Call it on the
-/// main thread (as commands without `async`, menu clicks and window events
-/// are) whenever a fact changes.
+/// Re-evaluates every rule. Call on the main thread (sync commands, menu clicks
+/// and window events run there) whenever a fact changes.
 pub fn apply(app: &AppHandle) {
     let state = app.state::<ShellState>();
     let window = app.get_webview_window("main");
@@ -782,8 +757,8 @@ pub fn handle_click(app: &AppHandle, id: &str) {
             None => {}
         },
     }
-    // muda flips a clicked check item's mark itself. The frontend may cancel
-    // the action, so put back what the rules say until it reports a change.
+    // muda toggles a clicked check mark itself; restore the rules' state, since
+    // the frontend may cancel the action.
     apply(app);
 }
 

@@ -1,18 +1,5 @@
-// Plugin-bundle scaffolding.
-//
-// The renderer supports optional markdown-extension bundles that are toggled as
-// a unit (see docs/architecture.md → "Plugin Bundle Architecture"). Each bundle
-// contributes remark plugins (mdast, before remark-rehype) and/or rehype plugins
-// (hast, after rehype-slug but before rehype-sanitize). The processor is rebuilt
-// — never patched in place — when the enabled set changes; pipeline.ts memoizes
-// one frozen processor per enabled set.
-//
-// This module is the single registry. It ships with the four documented bundle
-// slots wired but empty: enabling/disabling them is a no-op until real plugins
-// are added to a bundle's `remarkPlugins` / `rehypePlugins`. That is deliberate
-// — the toggle mechanism, persistence, and processor rebuild path are proven and
-// tested now, so landing an actual extension later is a one-line registry edit
-// with no plumbing changes.
+// Registry of optional markdown-extension bundles, toggled as a unit. The slots are
+// wired but empty, so adding a plugin later needs no plumbing changes.
 
 import type { PluggableList } from 'unified'
 
@@ -27,8 +14,7 @@ export interface Bundle {
   label: string
   features: string[]
   enabledByDefault: boolean
-  // Factories (not shared instances) so each processor build gets fresh plugin
-  // references — unified attaches per-processor state to a plugin on `use`.
+  // Factories give each processor fresh plugins; unified attaches per-processor state on `use`.
   remarkPlugins: () => PluggableList
   rehypePlugins: () => PluggableList
 }
@@ -78,8 +64,7 @@ export function defaultEnabledBundles(): BundleId[] {
   return BUNDLES.filter((b) => b.enabledByDefault).map((b) => b.id)
 }
 
-// Collects the remark/rehype plugin lists contributed by the enabled bundles,
-// preserving canonical bundle order for deterministic processor construction.
+// BUNDLES order, not `enabled` order, keeps processor construction deterministic.
 export function collectBundlePlugins(enabled: readonly BundleId[]): {
   remark: PluggableList
   rehype: PluggableList

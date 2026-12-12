@@ -1,12 +1,5 @@
-// Main-thread client for the render worker. Exposes the same `renderMarkdown`
-// signature the app already used, but dispatches the work to renderWorker.ts and
-// awaits the result — keeping the UI responsive on large documents.
-//
-// Robustness: if the environment has no `Worker` (e.g. a non-browser test
-// runner) or the worker fails to construct or errors at runtime, the client
-// transparently falls back to running the pipeline synchronously on the calling
-// thread. Rendering therefore always succeeds; the worker is a performance
-// optimization, not a correctness dependency.
+// Main-thread client for renderWorker.ts. Falls back to rendering inline when Worker is
+// missing or fails, so the worker is only a performance optimization.
 
 import { getEnabledBundles } from '../settings'
 import type { RenderRequest, RenderResponse } from './renderWorker'
@@ -38,9 +31,8 @@ function getWorker(): Worker | null {
       else entry.resolve(html ?? '')
     }
     w.onerror = (ev: ErrorEvent): void => {
-      // The worker died — abandon it, fail in-flight requests, and let future
-      // calls fall back to synchronous rendering. Rendering recovers, so log the
-      // cause instead of letting it reach the global Unexpected Error report.
+      // Give up on the worker for good. Rendering recovers, so keep this out of
+      // the global Unexpected Error report.
       ev.preventDefault()
       console.error('[render] Worker failed; rendering on the main thread:', ev.message)
       workerUnavailable = true
@@ -72,8 +64,7 @@ export async function renderMarkdown(content: string, basePath: string): Promise
       w.postMessage({ id, content, basePath, bundles } satisfies RenderRequest)
     })
   } catch {
-    // Worker-path failure (e.g. onerror) — retry once synchronously so a render
-    // is never lost.
+    // Retry inline so a render is never lost.
     pending.delete(id)
     return renderInline(content, basePath, bundles)
   }

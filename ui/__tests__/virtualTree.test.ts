@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { VirtualTree, TREE_ROW_HEIGHT } from '../virtualTree'
+import { VirtualTree, TREE_ROW_HEIGHT } from '../explorer/virtualTree'
 
 let container: HTMLDivElement
 let tree: VirtualTree<string>

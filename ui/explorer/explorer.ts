@@ -1,17 +1,17 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { message as dialogMessage, confirm as dialogConfirm } from '@tauri-apps/plugin-dialog'
-import { debounce } from './debounce'
-import { isAccessDeclined } from './document'
-import { syncRecentMenu } from './events/recent'
-import { syncShell } from './shellReport'
+import { debounce } from '../debounce'
+import { isAccessDeclined } from '../document'
+import { syncRecentMenu } from '../features/recent'
+import { syncShell } from '../shellReport'
 import {
   getLastOpenDir, getRecentFolders, addRecentFolder, removeRecentFolder,
   getExplorerSession, setExplorerSession,
-} from './settings'
+} from '../settings'
 import { VirtualTree } from './virtualTree'
 
-// Matches the narrow layout in app.css, where the explorer is an overlay.
+// Must match app.css's narrow layout, where the explorer is an overlay.
 const NARROW_LAYOUT = '(max-width: 760px)'
 
 interface Folder { id: number; path: string; watchError: string | null }
@@ -68,8 +68,7 @@ export class FolderExplorer {
   private readonly persistLater = debounce(() => this.persist(), 100)
   private readonly onOpen: (path: string, folderId: number) => Promise<void>
 
-  // `requestClose` runs for the close button, so it can do what File → Close
-  // Folder does; it defaults to closing just the folder.
+  // `requestClose` backs the close button; it defaults to closing just the folder.
   constructor(onOpen: (path: string, folderId: number) => Promise<void>, requestClose?: () => Promise<void>) {
     this.onOpen = onOpen
     const close = requestClose ?? (() => this.close())
@@ -125,8 +124,7 @@ export class FolderExplorer {
     })
   }
 
-  // Opening a folder seen before restores what was expanded, selected and
-  // scrolled to there. Resolves true once this folder is open and restored.
+  // Restores saved expansion, selection and scroll; resolves true once open.
   async open(path?: string): Promise<boolean> {
     if (this.opening) return false
     this.opening = true
@@ -168,8 +166,7 @@ export class FolderExplorer {
           if (folder !== this.folder) return false
           await this.reveal(expanded, true)
         }
-        // Selection follows the open document; reveal it if it is the one
-        // that was selected here last time.
+        // Selection follows the open document; reveal it only if it was selected here last time.
         if (this.selected && this.selected === restored.selected && within(folder.path, this.selected)) {
           await this.reveal(this.selected)
         }
@@ -219,7 +216,7 @@ export class FolderExplorer {
     return this.folder !== null
   }
 
-  // Whether the explorer is on screen, following the CSS rules for each layout.
+  // Mirrors the CSS visibility rules of each layout.
   get isShown(): boolean {
     const app = document.getElementById('app')!
     return this.folder !== null && (window.matchMedia(NARROW_LAYOUT).matches
@@ -236,8 +233,7 @@ export class FolderExplorer {
     this.persist()
   }
 
-  // True when `path` is in the open folder, or is the target of a link listed
-  // there (a document opened through a link has its target's path).
+  // Includes targets of listed links: a document opened via a link has its target's path.
   contains(path: string): boolean {
     if (!this.folder) return false
     if (within(this.folder.path, path)) return true
@@ -250,8 +246,7 @@ export class FolderExplorer {
     return entry.path === this.selected || (entry.targetPath != null && entry.targetPath === this.selected)
   }
 
-  // State is kept only for folders listed in Open Recent, so a folder left open
-  // after Clear Recent Items is not remembered again.
+  // Only folders in Open Recent are remembered, so Clear Recent Items sticks.
   private persist(): void {
     if (this.folder && getRecentFolders().includes(this.folder.path)) setExplorerSession({
       root: this.folder.path, expanded: [...this.expanded], selected: this.selected,

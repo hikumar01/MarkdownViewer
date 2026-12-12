@@ -11,12 +11,10 @@ use tauri::Manager;
 
 const TOO_LARGE_TO_OPEN: &str = "File is too large to open (50 MB limit)";
 
-/// Returned when a save finds that another program changed the file after it
-/// was read or saved here. The UI matches this text to offer an overwrite.
+/// The UI matches this text to offer an overwrite.
 const CHANGED_ON_DISK: &str = "The file was changed by another program";
 
-/// Returned when a path no longer resolves. The UI matches this text to offer
-/// removing the entry from Open Recent.
+/// The UI matches this text to offer removing the Open Recent entry.
 const FILE_NOT_FOUND: &str = "File not found";
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]
@@ -43,9 +41,8 @@ pub struct SavedDocument {
     version: String,
 }
 
-/// Identifies file content, so a save can tell whether the file still holds
-/// what this app last read or wrote. Comparing content rather than the
-/// modification time ignores programs that only touch the file.
+/// Content fingerprint for save conflicts. Content rather than mtime, so a
+/// program that only touches the file causes no conflict.
 fn content_version(bytes: &[u8]) -> String {
     let mut hasher = DefaultHasher::new();
     hasher.write(bytes);
@@ -101,7 +98,7 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {
     {
         return Err(TOO_LARGE_TO_OPEN.into());
     }
-    // Limit the actual read too: the file may grow after metadata was checked.
+    // Cap the read too: the file may grow after the size check.
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -123,10 +120,9 @@ fn read_canonical(canonical: PathBuf) -> Result<Document, String> {
     })
 }
 
-/// Reads a document for display. With `folder_id`, the path must stay inside
-/// that open folder. Without it, the document must have been chosen by the
-/// user (see `access`), be Markdown beside the current document (a relative
-/// link), or be confirmed in a native prompt. Successful reads become grants.
+/// Reads a document for display. With `folder_id` it must stay inside that
+/// folder; otherwise it needs a grant, to be sibling Markdown, or a native
+/// confirmation. Successful reads become grants.
 #[tauri::command]
 pub async fn read_document(
     app: tauri::AppHandle,
@@ -183,9 +179,8 @@ pub async fn read_document(
     Ok(document)
 }
 
-/// Saves over `path` and returns the new content version. With `expected`,
-/// refuses with `CHANGED_ON_DISK` unless the file still holds that version.
-/// Another program can still write between the check and the save.
+/// Saves and returns the new version. With `expected`, refuses with
+/// `CHANGED_ON_DISK` on mismatch (best effort: the check is not atomic).
 fn save(path: &str, content: String, expected: Option<&str>) -> Result<String, String> {
     let canonical = canonical_document(path)?;
     if content.len() as u64 > MAX_BYTES {
@@ -201,9 +196,8 @@ fn save(path: &str, content: String, expected: Option<&str>) -> Result<String, S
     Ok(content_version(content.as_bytes()))
 }
 
-/// Saves over a document the user opened or saved before. Pass the version
-/// from the last read or save to refuse overwriting another program's changes;
-/// omit it to overwrite them.
+/// Saves over a granted document. Pass the last version to refuse overwriting
+/// external changes; omit it to overwrite them.
 #[tauri::command]
 pub async fn write_document(
     app: tauri::AppHandle,
@@ -258,8 +252,8 @@ fn save_as(path: &str, content: String, kind: DocumentKind) -> Result<PathBuf, S
     Ok(dest)
 }
 
-/// Writes to the exact path the last Save As dialog returned, once. The path
-/// may not exist yet, so it is authorized by the dialog rather than a grant.
+/// Writes once to the exact path the last Save As dialog returned; the dialog,
+/// not a grant, authorizes it because the file may not exist yet.
 #[tauri::command]
 pub async fn write_document_as(
     app: tauri::AppHandle,

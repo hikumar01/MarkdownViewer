@@ -1,18 +1,14 @@
-// Renders markdown into the preview pane (#content) and runs every post-render
-// pass. Shared by the initial file load and the live-preview updates while
-// editing, so both paths produce identical output.
-//
-// A stale-token guard drops results from superseded calls: rapid live-preview
-// renders while typing (each awaiting the async worker) could otherwise apply
-// out of order and show an older document than the one being typed.
+// Renders Markdown into #content and runs every post-render pass, for both file
+// load and live preview. The token drops superseded renders, which can resolve
+// out of order while typing.
 
 import { renderMarkdown } from './renderer/renderClient'
 import { sanitizeHtml } from './renderer/purify'
 import { renderMermaidBlocks } from './renderer/mermaid'
 import { attachCopyButtons } from './renderer/codeBlocks'
-import { attachImageHandlers } from './events/images'
-import { updateToc } from './events/toc'
-import { updateSearchContent } from './events/search'
+import { attachImageHandlers } from './features/images'
+import { updateToc } from './features/toc'
+import { updateSearchContent } from './features/search'
 import { getElements } from './dom'
 
 let token = 0
@@ -27,14 +23,12 @@ export async function renderPreview(content: string, basePath: string): Promise<
   if (mine !== token) return
 
   const { content: el } = getElements()
-  // Final DOMPurify pass as defense-in-depth: rehypeSanitize already cleaned the
-  // HTML, but this catches any edge case from rehype-raw or plugin bugs.
-  // sanitizeHtml keeps the markdownviewer:// image scheme (see purify.ts).
+  // Defense in depth: rehype-sanitize already ran; this catches rehype-raw or
+  // plugin gaps. It keeps the markdownviewer:// image scheme.
   el.innerHTML = sanitizeHtml(html)
   attachImageHandlers(el)
 
-  // Diagrams must be rendered after the HTML is in the DOM (and the pane is
-  // visible) so Mermaid can measure containers and size SVGs correctly.
+  // Mermaid needs the HTML attached and visible to measure diagrams.
   await renderMermaidBlocks(el)
   if (mine !== token) return
 

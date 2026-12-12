@@ -1,20 +1,14 @@
 /**
  * @vitest-environment jsdom
  *
- * DOMPurify's officially supported test environment is jsdom. happy-dom (the
- * default env for this suite) does not faithfully implement the DOM APIs
- * DOMPurify relies on for parsing/serialization — under happy-dom it drops void
- * elements like <img> and fails to strip <script>, producing false results that
- * do not reflect the real Chromium WebView the app ships in. Pin this file to
- * jsdom so the sanitizer is exercised against a spec-faithful DOM.
+ * DOMPurify misbehaves under happy-dom (drops <img>, keeps <script>); jsdom is its supported env.
  */
 import { describe, it, expect } from 'vitest'
 import { sanitizeHtml } from '../renderer/purify'
 
 describe('sanitizeHtml (final DOMPurify pass)', () => {
   it('keeps the markdownviewer:// image scheme — local images must render', () => {
-    // Regression: DOMPurify's default config strips unknown schemes, which
-    // silently broke every local image (rendered as <img> with no src).
+    // DOMPurify's default URI allow-list strips unknown schemes.
     const out = sanitizeHtml('<img src="markdownviewer:///Users/me/a.png" alt="x">')
     expect(out).toContain('src="markdownviewer:///Users/me/a.png"')
   })

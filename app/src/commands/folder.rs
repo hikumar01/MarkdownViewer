@@ -66,8 +66,7 @@ pub struct Listing {
     watch_error: Option<String>,
 }
 
-/// Opens a folder the user chose before (dialog, drop or an earlier session);
-/// any other folder needs a native confirmation first.
+/// Opens a previously chosen folder; any other needs native confirmation.
 #[tauri::command]
 pub async fn open_folder(
     path: String,

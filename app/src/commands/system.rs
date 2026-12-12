@@ -1,14 +1,11 @@
-//! System integration: window title, external URL launching, native file
-//! dialog, cold-launch pending-open handoff, and forgetting granted locations.
+//! Window title, external URLs, native dialogs, cold-launch handoff and grants.
 
 use crate::access::AccessState;
 use crate::commands::folder::FolderState;
 use tauri::Manager;
 
-/// Maintenance → Forget Granted Locations / Reset All App Data. It only removes
-/// access, so a webview call can never gain any. The open folder keeps its
-/// grant; the document on screen keeps its grant when `keep_document`, so
-/// saving and browsing continue without a prompt.
+/// Only removes access, so a webview call can never gain any. The open folder
+/// and, with `keep_document`, the shown document stay granted.
 #[tauri::command]
 pub fn forget_access_grants(
     access: tauri::State<'_, AccessState>,
@@ -20,12 +17,11 @@ pub fn forget_access_grants(
     access.forget_grants(&keep);
 }
 
-/// Quits after the user chose to discard unsaved changes, so the quit guard
-/// in main.rs no longer asks.
+/// Quits after the user discarded unsaved changes, so the quit guard won't ask.
 #[tauri::command]
 pub fn exit_application(
     app: tauri::AppHandle,
-    state: tauri::State<'_, crate::app_menu::ShellState>,
+    state: tauri::State<'_, crate::menu_bar::ShellState>,
 ) {
     state.discard_unsaved_changes();
     app.exit(0);
@@ -41,17 +37,9 @@ pub fn set_window_title(window: tauri::WebviewWindow, filename: String) -> Resul
     window.set_title(&title).map_err(|e| e.to_string())
 }
 
-/// Validates an outbound URL before it is handed to the OS URL launcher.
-/// Kept as a pure function (no side effects) so the policy can be unit-tested
-/// directly; `open_url` calls it and then launches. Defense in depth:
-///   - cap length so a pathological URL can't trigger an OS-level overflow in
-///     legacy registered handlers,
-///   - reject any ASCII control character or whitespace; an embedded CR/LF
-///     could split arguments on Windows shell-out paths,
-///   - require an explicit http(s) scheme — the `open` crate forwards anything
-///     it accepts, including file://, mailto:, and other registered handlers,
-///   - reject credentials in the authority (`user:pass@host`), which can be
-///     used to spoof the destination host.
+/// Policy for the OS launcher, which accepts any scheme: http(s) only, bounded
+/// length (legacy handlers), no whitespace or control characters (Windows
+/// argument splitting) and no credentials (host spoofing).
 fn validate_external_url(url: &str) -> Result<(), String> {
     if url.len() > 2048 {
         return Err("URL too long".to_string());
@@ -79,19 +67,15 @@ pub fn open_url(url: String) -> Result<(), String> {
     open::that_detached(&url).map_err(|e| e.to_string())
 }
 
-/// Pops the file path queued during cold launch (before the WebView was ready).
-/// Returns Some(path) once and None on every subsequent call.
-/// The frontend calls this on DOMContentLoaded after registering its open-file listener.
+/// Returns the cold-launch path once; the frontend calls it after registering
+/// its open-file listener.
 #[tauri::command]
 pub fn get_pending_open(state: tauri::State<'_, crate::PendingOpen>) -> Option<String> {
     state.0.lock().unwrap_or_else(|p| p.into_inner()).take()
 }
 
-/// Opens the native file-open dialog, optionally starting in `start_dir`.
-/// `start_dir` may be a file path (the parent directory is used) or a directory
-/// path (used directly). Returns the chosen path, or `None` on cancel.
-/// Must be `async` for the same reason as sync_recent_menu: the dialog API
-/// dispatches to the main thread internally, which would deadlock a sync command.
+/// `start_dir` may be a file (its parent is used). Must be `async`: the dialog
+/// dispatches to the main thread, which would deadlock a sync command.
 #[tauri::command]
 pub async fn open_file_dialog(app: tauri::AppHandle, start_dir: Option<String>) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
@@ -135,13 +119,9 @@ pub async fn open_file_dialog(app: tauri::AppHandle, start_dir: Option<String>) 
         .unwrap_or(None)
 }
 
-/// Opens the native Save-As dialog, optionally starting in `start_dir` with a
-/// suggested `default_name`. `start_dir` may be a file path (its parent is used)
-/// or a directory path (used directly). Returns the chosen path — which may not
-/// exist yet — or `None` on cancel. The path is not canonicalized here (the file
-/// may be new); `write_document_as` validates and canonicalizes on write, and
-/// accepts only this exact path, once. Must be `async` for the same
-/// main-thread-dispatch reason as `open_file_dialog`.
+/// The path may not exist yet, so it isn't canonicalized here;
+/// `write_document_as` validates it and accepts only this exact path, once.
+/// `async` and `start_dir` work as in `open_file_dialog`.
 #[tauri::command]
 pub async fn save_file_dialog(
     app: tauri::AppHandle,

@@ -1,21 +1,15 @@
-// Thin wrapper around CodeMirror 6 for the split-view markdown editor. Keeps all
-// CodeMirror imports and setup in one place so main.ts deals only with a small
-// text-in / text-out surface. Light/dark is switched at runtime via a
-// Compartment rather than rebuilding the editor.
+// CodeMirror 6 wrapper. Theme and language swap via Compartments, not a rebuild.
 
 import { EditorView, basicSetup } from 'codemirror'
 import { EditorState, Compartment } from '@codemirror/state'
 import { markdown } from '@codemirror/lang-markdown'
 import { oneDark } from '@codemirror/theme-one-dark'
 import { openSearchPanel } from '@codemirror/search'
-import type { DocumentKind } from '../document'
-import type { Theme } from '../events/theme'
+import type { DocumentKind } from './document'
+import type { Theme } from './features/theme'
 
-// Editor chrome (background, gutters, caret, selection, active line) is driven
-// by the app's CSS variables so it blends into the surrounding UI in both light
-// and dark — and re-themes automatically when `html.dark` toggles, since the
-// variables re-resolve. This is a static extension; only the syntax-highlight
-// theme below is swapped per mode.
+// Chrome uses the app's CSS variables, so it re-themes when `html.dark` toggles;
+// only the syntax theme is swapped per mode.
 const appTheme = EditorView.theme({
   '&': {
     height: '100%',
@@ -41,9 +35,6 @@ const appTheme = EditorView.theme({
   '.cm-selectionMatch': { backgroundColor: 'color-mix(in srgb, var(--text-muted) 20%, transparent)' },
 })
 
-// `oneDark` is layered before `appTheme` so appTheme's chrome (notably the
-// background) wins for dark mode, while oneDark still supplies the dark syntax
-// token colors. Light mode uses CodeMirror's default (light) highlight style.
 function themeExtension(theme: Theme) {
   return theme === 'dark' ? oneDark : []
 }
@@ -57,9 +48,7 @@ export class MarkdownEditor {
     return this.view !== null
   }
 
-  // Creates the editor inside `parent`. `onChange` fires on every document edit
-  // with the full current text; the caller derives dirty state by comparing it
-  // to the last-saved content.
+  // `onChange` receives the full text after every edit.
   mount(parent: HTMLElement, doc: string, theme: Theme, onChange: (text: string) => void, kind: DocumentKind = 'markdown'): void {
     if (this.view) return
     const listener = EditorView.updateListener.of((u) => {
@@ -70,11 +59,10 @@ export class MarkdownEditor {
       extensions: [
         basicSetup,
         this.languageCompartment.of(kind === 'markdown' ? markdown() : []),
-        // Wrap long lines to the pane width (prose-friendly) instead of scrolling
-        // horizontally — markdown is typically long unbroken paragraphs.
+        // Markdown is mostly long unbroken paragraphs.
         EditorView.lineWrapping,
-        // oneDark (or nothing) first; appTheme after so its CSS-variable chrome
-        // takes precedence over oneDark's fixed colors.
+        // oneDark before appTheme, so the CSS-variable chrome overrides
+        // oneDark's fixed colors while its syntax colors remain.
         this.themeCompartment.of(themeExtension(theme)),
         appTheme,
         listener,
@@ -87,9 +75,7 @@ export class MarkdownEditor {
     return this.view?.state.doc.toString() ?? ''
   }
 
-  // Replaces the entire document. Fires the change listener (so the caller
-  // recomputes dirty against saved content), which is the intended behavior for
-  // reload/discard flows.
+  // Fires `onChange`, so the caller recomputes dirty state (intended for reload/discard).
   setText(text: string): void {
     const view = this.view
     if (!view) return
@@ -103,8 +89,7 @@ export class MarkdownEditor {
     })
   }
 
-  // Where the reader is: the start of the first visible line and the cursor,
-  // as character offsets.
+  // Character offsets of the first visible line and the cursor.
   getPosition(): { top: number; cursor: number } | null {
     const view = this.view
     if (!view) return null
@@ -112,8 +97,7 @@ export class MarkdownEditor {
     return { top: view.lineBlockAtHeight(Math.max(0, height)).from, cursor: view.state.selection.main.head }
   }
 
-  // Scrolls `top` to the top of the pane and places the cursor, both clamped
-  // to the current text (it may have changed on disk); null starts at the top.
+  // Offsets are clamped since the text may have changed on disk; null means the top.
   setPosition(position: { top?: number; cursor?: number } | null): void {
     const view = this.view
     if (!view) return
@@ -139,8 +123,6 @@ export class MarkdownEditor {
     this.view?.focus()
   }
 
-  // The scrollable element, used to wire proportional scroll sync with the
-  // preview pane.
   getScroller(): HTMLElement | null {
     return this.view?.scrollDOM ?? null
   }

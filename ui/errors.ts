@@ -1,6 +1,5 @@
-// Last-resort handling for errors that escaped every local try/catch. Each one
-// is logged, and the user is told (at most once per REPORT_INTERVAL_MS) so a
-// failed action is never silent. It cannot undo partial UI updates.
+// Last resort for uncaught errors: log each, and tell the user (throttled) so a
+// failure is never silent. Partial UI updates are not undone.
 const REPORT_INTERVAL_MS = 30_000
 
 // Browser notices that are not application failures.

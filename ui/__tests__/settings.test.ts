@@ -178,7 +178,6 @@ describe('enabled bundles', () => {
   })
 
   it('drops unknown ids and normalizes to canonical order', () => {
-    // Persist in reverse order with an unknown id mixed in.
     const reversed = [...BUNDLE_IDS].reverse()
     localStorage.setItem(KEYS.bundles, JSON.stringify(['ghost-bundle', ...reversed]))
     expect(getEnabledBundles()).toEqual([...BUNDLE_IDS])

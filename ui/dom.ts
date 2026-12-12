@@ -1,6 +1,4 @@
-// Resolves the app's top-level DOM elements once and caches them, replacing the
-// scattered `document.getElementById('content')!` lookups (and their non-null
-// assertions) throughout main.ts. Call `getElements()` after DOMContentLoaded.
+// Cached top-level elements. Call `getElements()` after DOMContentLoaded.
 
 export interface AppElements {
   app: HTMLElement
@@ -22,10 +20,8 @@ export function getElements(): AppElements {
   return cached
 }
 
-// Toggles the document/welcome view via a single `#app` context class, following
-// the class-based UI-toggle ADR (no `hidden` attribute — WKWebView author
-// stylesheets can override the UA `[hidden]` rule). CSS keys #content/#welcome
-// visibility off `#app.has-file`.
+// Toggled via a class on #app, not `hidden`: WKWebView author styles can
+// override the UA `[hidden]` rule.
 export function showDocument(): void {
   getElements().app.classList.add('has-file')
 }
@@ -34,7 +30,6 @@ export function showWelcomeView(): void {
   getElements().app.classList.remove('has-file')
 }
 
-// Toggles the split editor/preview layout via the `#app.edit-mode` class.
 export function setEditLayout(on: boolean): void {
   getElements().app.classList.toggle('edit-mode', on)
 }

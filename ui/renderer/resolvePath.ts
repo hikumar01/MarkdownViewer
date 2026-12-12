@@ -1,13 +1,8 @@
-// Single shared path resolver for both image src rewriting (rehypeResolveImages
-// in pipeline.ts) and markdown-link click navigation (links.ts).
-//
-// Security invariants enforced here — every call site relies on these:
-//   1. basePath must be non-empty; otherwise paths would resolve at FS root.
-//   2. Percent-encoding is decoded before checks so %2e%2e is caught.
-//   3. Absolute paths, URI schemes, and embedded NUL are rejected outright.
-//   4. After dot-segment resolution, the result must remain within basePath.
-//
-// Returns the resolved absolute path on success, or null on any rejection.
+// Shared by image src rewriting and link navigation. Security invariants callers rely on:
+//   1. Empty basePath is rejected; paths would otherwise resolve from the FS root.
+//   2. Percent-encoding is decoded first so %2e%2e is caught.
+//   3. Absolute paths, URI schemes and embedded NUL are rejected.
+//   4. After dot-segment resolution, the result must stay within basePath.
 export function resolveWithinBase(basePath: string, input: string): string | null {
   if (!basePath || !input) return null
   let decoded: string
@@ -29,21 +24,14 @@ export function resolveWithinBase(basePath: string, input: string): string | nul
   return result || null
 }
 
-// Resolves a relative image `src` against `basePath` for the renderer's
-// `rehypeResolveImages` plugin. Returns '' (falsy) on any rejection so the
-// caller can delete the src in one check. Kept here — next to `resolveMdHref`
-// and the shared `resolveWithinBase` — so image and link resolution can never
-// drift apart.
+// '' on rejection so the caller can drop the src with one falsy check.
 export function resolveImageSrc(basePath: string, src: string): string {
   return resolveWithinBase(basePath, src) ?? ''
 }
 
-// Builds the URL the Rust `markdownviewer` scheme handler serves `path` from.
-// WebKit (macOS/Linux) loads custom schemes as markdownviewer://localhost/…;
-// WebView2 (Windows) exposes them as http://markdownviewer.localhost/… — the
-// same mapping Tauri's convertFileSrc uses (unavailable in the render worker).
-// The host is required: wry parses request URLs with the `http` crate, which
-// rejects the empty authority of markdownviewer:///path, answering 404.
+// WebKit loads custom schemes as markdownviewer://localhost/…, WebView2 as
+// http://markdownviewer.localhost/… (convertFileSrc's mapping; unavailable in the worker).
+// The host is required: wry rejects the empty authority of markdownviewer:///path (404).
 export function localImageUrl(
   path: string,
   userAgent: string = globalThis.navigator?.userAgent ?? '',
@@ -55,9 +43,6 @@ export function localImageUrl(
   return origin + (encoded.startsWith('/') ? encoded : `/${encoded}`)
 }
 
-// Resolves a relative markdown link `href` against `basePath` for click
-// navigation in links.ts. Drops any `?query`/`#fragment` before delegating to
-// the shared traversal-safe resolver. Returns null on any rejection.
 export function resolveMdHref(basePath: string, href: string): string | null {
   const path = (href.split('?')[0] ?? '').split('#')[0] ?? ''
   return resolveWithinBase(basePath, path)

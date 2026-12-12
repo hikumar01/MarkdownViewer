@@ -19,9 +19,8 @@ fn git(args: &[&str]) -> Option<String> {
     (output.status.success() && !text.is_empty()).then(|| text.to_owned())
 }
 
-/// Embeds the short hash of the checked-out commit as MARKDOWNVIEWER_COMMIT,
-/// shown in the About panel. Skipped outside a git checkout. Reruns when HEAD
-/// moves: a checkout changes HEAD, a commit changes the branch's ref.
+/// Embeds the short commit hash for the About panel. Watches HEAD and the
+/// branch ref so both checkouts and commits trigger a rerun.
 fn embed_commit() {
     let Some(commit) = git(&["rev-parse", "--short=7", "HEAD"]) else {
         return;
@@ -30,7 +29,7 @@ fn embed_commit() {
     let mut watched = vec!["HEAD".to_owned(), "packed-refs".to_owned()];
     watched.extend(git(&["symbolic-ref", "-q", "HEAD"]));
     for name in watched {
-        // --git-path resolves the shared refs of a linked worktree too.
+        // --git-path also resolves a linked worktree's shared refs.
         if let Some(path) = git(&["rev-parse", "--git-path", &name])
             && Path::new(env!("CARGO_MANIFEST_DIR")).join(&path).exists()
         {
@@ -46,9 +45,7 @@ fn icons_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("icons")
 }
 
-/// True if `dest` is missing or older than the SVG or generator.
-/// Lets the generators skip work — and stay silent — on incremental builds
-/// where the source SVG hasn't changed.
+/// True if `dest` is missing or older than the SVG or this script.
 fn is_stale(dest: &Path) -> bool {
     let Ok(dest_time) = std::fs::metadata(dest).and_then(|meta| meta.modified()) else {
         return true;
@@ -61,7 +58,7 @@ fn is_stale(dest: &Path) -> bool {
     })
 }
 
-/// Render `icons/icon.svg` at `size`×`size` and return raw RGBA bytes.
+/// Raw RGBA pixels of icon.svg at `size`×`size`.
 fn render_rgba(size: u32) -> Vec<u8> {
     use resvg::{tiny_skia, usvg};
 
@@ -84,16 +81,12 @@ fn render_rgba(size: u32) -> Vec<u8> {
     pixmap.take()
 }
 
-/// Generate all icon formats needed by `tauri.conf.json` from `icon.svg`.
-/// Each output is (re)generated only when missing or older than the SVG/generator
-/// (see `is_stale`), so unchanged incremental builds do no work and stay quiet.
+/// Derives every bundle icon from icon.svg; each is rebuilt only when stale.
 fn generate_icons() {
     gen_icns();
     gen_ico();
     gen_pngs();
 }
-
-// ── macOS: .icns ─────────────────────────────────────────────────────────────
 
 fn gen_icns() {
     let dest = icons_dir().join("icon.icns");
@@ -105,8 +98,7 @@ fn gen_icns() {
 
     let mut family = IconFamily::new();
 
-    // (render_pixels, IconType) — pixel count must exactly match the type's
-    // declared dimensions. @2x types store double the logical pixels.
+    // Render size must match each type's pixels; @2x types are double size.
     let entries: &[(u32, IconType)] = &[
         (32, IconType::RGBA32_16x16_2x),
         (32, IconType::RGBA32_32x32),
@@ -131,8 +123,6 @@ fn gen_icns() {
     family.write(file).expect("failed to write icon.icns");
 }
 
-// ── Windows: .ico ─────────────────────────────────────────────────────────────
-
 fn gen_ico() {
     let dest = icons_dir().join("icon.ico");
     if !is_stale(&dest) {
@@ -151,12 +141,10 @@ fn gen_ico() {
     dir.write(file).expect("failed to write icon.ico");
 }
 
-// ── Linux / generic: plain PNGs ──────────────────────────────────────────────
-
 fn gen_pngs() {
     let dir = icons_dir();
 
-    // 128x128@2x is 256 physical pixels stored under the @2x name convention.
+    // @2x names hold double-resolution pixels.
     for (size, name) in [
         (32u32, "32x32.png"),
         (128, "128x128.png"),
@@ -166,7 +154,6 @@ fn gen_pngs() {
         if !is_stale(&dest) {
             continue;
         }
-        // tiny_skia's Pixmap writes PNG natively — no extra image crate needed.
         let rgba = render_rgba(size);
         let pixmap = resvg::tiny_skia::Pixmap::from_vec(
             rgba,

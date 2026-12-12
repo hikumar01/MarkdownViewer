@@ -1,15 +1,9 @@
-// Single typed façade over the best-effort localStorage helper. Every
-// persisted key the app uses is declared here exactly once, and every read is
-// validated/normalized so callers get well-typed values with sane defaults.
-//
-// WHY a façade: today persistence is guarded `localStorage`; a future
-// Preferences panel may move to `tauri-plugin-store`. Swapping the backing
-// store then touches only this module — call sites stay unchanged. The inline
-// FOUC-prevention script in index.html reads the raw `theme` key directly, so
-// the KEYS.theme value must never change.
+// Typed façade over localStorage: each key is declared once and every read is
+// validated. index.html's inline boot script reads the raw `theme` key, so
+// KEYS.theme must never change.
 
-import { getStorageItem, setStorageItem, removeStorageItem } from './events/storage'
-import type { ThemePreference } from './events/theme'
+import { getStorageItem, setStorageItem, removeStorageItem } from './storage'
+import type { ThemePreference } from './features/theme'
 import { BUNDLE_IDS, defaultEnabledBundles, isBundleId } from './renderer/bundles'
 import type { BundleId } from './renderer/bundles'
 
@@ -28,11 +22,9 @@ export const KEYS = {
 // Keys reset by Maintenance → Reset Preferences.
 const PREFERENCE_KEYS = [KEYS.theme, KEYS.toc, KEYS.bundles] as const
 
-// How many recent files and folders are kept; File → Open Recent shows all of
-// them. The only place these counts are set — Rust just bounds its IPC input.
+// Recent-list sizes are set only here; Rust just bounds its IPC input.
 const MAX_RECENT_FILES = 10
 const MAX_RECENT_FOLDERS = 5
-// Reading positions kept (oldest dropped first) and the longest stored anchor.
 const MAX_POSITIONS = 100
 const MAX_ANCHOR_LENGTH = 512
 
@@ -54,7 +46,7 @@ export function hasThemePreference(): boolean {
 // --- Table of Contents visibility -------------------------------------------
 
 export function getTocVisible(): boolean {
-  // Absent or any non-'closed' value means visible (the default).
+  // Visible unless explicitly closed.
   return getStorageItem(KEYS.toc) !== 'closed'
 }
 
@@ -64,7 +56,7 @@ export function setTocVisible(visible: boolean): void {
 
 // --- Recent files and folders -----------------------------------------------
 
-// A stored most-recent-first path list: non-empty strings, no duplicates.
+// Most recent first: non-empty strings, no duplicates.
 function readPaths(key: string, max: number): string[] {
   try {
     const value: unknown = JSON.parse(getStorageItem(key) ?? '[]')
@@ -140,8 +132,7 @@ export function setLastOpenDir(path: string): void {
 
 // --- Explorer state ---------------------------------------------------------
 
-// What the explorer showed for a folder, restored when that folder is opened
-// again. One entry per recent folder, most recent first.
+// One entry per recent folder, most recent first.
 export interface ExplorerSession {
   root: string
   expanded: string[]
@@ -167,7 +158,7 @@ function readSession(value: unknown): ExplorerSession | null {
 function readSessions(): ExplorerSession[] {
   try {
     const value: unknown = JSON.parse(getStorageItem(KEYS.explorer) ?? '[]')
-    // Earlier releases stored the one open folder as a single object.
+    // Also accept the legacy single-object form.
     const sessions = (Array.isArray(value) ? value : [value])
       .map(readSession)
       .filter((session): session is ExplorerSession => session !== null)
@@ -195,9 +186,8 @@ export function clearExplorerSessions(): void {
 
 // --- Reading positions ------------------------------------------------------
 
-// Where the reader was in a document. `ratio` (0–1 of the scroll range) is the
-// fallback; the preview also records the heading at the top of the pane and
-// how far below it the reader was, and the editor records character offsets.
+// `ratio` (0–1 of the scroll range) is the fallback; the preview adds the heading
+// at the top and the distance below it, the editor character offsets.
 export interface DocumentPosition {
   ratio: number
   anchor?: string
@@ -210,8 +200,7 @@ function isOffset(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0
 }
 
-// Rebuilds a stored entry field by field so only known, well-formed values
-// reach the caller; anything else drops the whole entry.
+// Only known, well-formed fields pass; anything else drops the whole entry.
 function readPosition(value: unknown): [string, DocumentPosition] | null {
   if (!value || typeof value !== 'object') return null
   const { path, ratio, anchor, offset, top, cursor } = value as Record<string, unknown>
@@ -244,10 +233,8 @@ export function getDocumentPosition(path: string): DocumentPosition | null {
   return getDocumentPositions().find(([stored]) => stored === path)?.[1] ?? null
 }
 
-// Stores most-recent first, keeping the positions of the last 100 documents.
-// Parts that would not read back (a ratio a fraction past 1 from sub-pixel
-// layout, an over-long heading id) are clamped or left out here, so they never
-// cost the whole entry.
+// Clamps or omits parts readPosition would reject (a sub-pixel ratio past 1, an
+// over-long heading id) so they never cost the whole entry.
 export function setDocumentPosition(path: string, position: DocumentPosition): void {
   const { anchor, offset, top, cursor } = position
   const kept: DocumentPosition = { ratio: Math.min(Math.max(position.ratio, 0), 1) || 0 }
@@ -264,22 +251,17 @@ export function clearDocumentPositions(): void {
 
 // --- Maintenance ------------------------------------------------------------
 
-// Theme, Table of Contents and Markdown bundles return to their defaults.
 export function resetPreferences(): void {
   for (const key of PREFERENCE_KEYS) removeStorageItem(key)
 }
 
-// Removes every key this module owns: preferences, Open Recent, the last
-// document and dialog folder, explorer state and reading positions.
 export function clearAppData(): void {
   for (const key of Object.values(KEYS)) removeStorageItem(key)
 }
 
 // --- Markdown plugin bundles ------------------------------------------------
 
-// Returns the enabled bundle set, falling back to the built-in default when
-// the key is absent or malformed. Unknown ids (e.g. removed bundles) are
-// dropped so a stale value can never inject a non-existent bundle.
+// Defaults when absent or malformed; unknown ids (e.g. removed bundles) are dropped.
 export function getEnabledBundles(): BundleId[] {
   const raw = getStorageItem(KEYS.bundles)
   if (raw === null) return defaultEnabledBundles()

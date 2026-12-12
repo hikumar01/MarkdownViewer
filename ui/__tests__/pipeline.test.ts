@@ -43,8 +43,7 @@ describe('renderMarkdown', () => {
 
   it('generates id attributes on headings (rehype-slug + sanitize clobber-prefix)', async () => {
     const html = await renderMarkdown('# My Heading\n## Sub Section', BASE)
-    // rehype-sanitize defaults add a `user-content-` prefix to id attributes
-    // to avoid DOM clobbering attacks.
+    // rehype-sanitize prefixes ids with `user-content-` against DOM clobbering.
     expect(html).toMatch(/<h1[^>]*id="user-content-my-heading"/)
     expect(html).toMatch(/<h2[^>]*id="user-content-sub-section"/)
   })
@@ -84,9 +83,7 @@ describe('renderMarkdown', () => {
   })
 
   it('strips data: image URIs (rehype-sanitize default protocol allow-list)', async () => {
-    // The image-resolver passes data: URIs through, but rehype-sanitize's
-    // default protocols allow-list for `src` is ['http', 'https'], so the
-    // src is dropped at the sanitization step.
+    // The resolver passes data: through; rehype-sanitize's default `src` protocols drop it.
     const html = await renderMarkdown('![p](data:image/png;base64,AAAA)', BASE)
     expect(html).not.toContain('data:image')
   })
@@ -102,8 +99,7 @@ describe('renderMarkdown', () => {
   })
 
   it('strips remote https:// images at the resolver step', async () => {
-    // resolveWithinBase rejects any URI scheme, so the image-rewrite plugin
-    // deletes the src for remote images before sanitization sees it.
+    // resolveWithinBase rejects any scheme, so the src is gone before sanitization.
     const html = await renderMarkdown('![p](https://example.com/img.png)', BASE)
     expect(html).not.toContain('example.com')
   })
@@ -124,8 +120,7 @@ describe('renderMarkdown', () => {
   it('syntax-highlights fenced code blocks via Shiki', async () => {
     const md = '```js\nconst x = 1;\n```\n'
     const html = await renderMarkdown(md, BASE)
-    // Shiki dual-theme output emits a `--shiki-dark` CSS variable per token
-    // alongside the light-theme inline color. Verify both are present.
+    // Dual theme: inline light color plus a `--shiki-dark` variable per token.
     expect(html).toContain('class="shiki')
     expect(html).toContain('--shiki-dark')
     expect(html).toContain('color:')

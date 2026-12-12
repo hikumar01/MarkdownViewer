@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { clearRecentItems, syncRecentMenu } from '../events/recent'
+import { clearRecentItems, syncRecentMenu } from '../features/recent'
 import {
   addRecentFile, getRecentFiles, addRecentFolder, getRecentFolders,
   getDocumentPosition, setDocumentPosition, getExplorerSession, setExplorerSession,

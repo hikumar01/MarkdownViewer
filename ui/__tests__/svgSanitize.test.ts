@@ -35,8 +35,7 @@ describe('sanitizeSvgFragment', () => {
   }
 
   it('removes <script>, <iframe>, <object>, <embed> while keeping benign content', () => {
-    // DOMParser must keep the parsed document inert before unsafe elements
-    // are removed; jsdom models that behavior without iframe navigation.
+    // Relies on DOMParser's inert document, which jsdom models without iframe navigation.
     const frag = sanitizeSvgFragment(
       '<div><p>keep</p><script>alert(1)</script><iframe src="x"></iframe><object></object><embed></embed></div>',
     )

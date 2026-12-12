@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { initDragDrop } from '../events/drag'
+import { initDragDrop } from '../features/drag'
 import { __emit, __resetEvents } from './stubs/tauri-event'
 import { __setConfirmResult, __getConfirmCalls, __resetDialog } from './stubs/tauri-dialog'
 import { __resetInvoke, __setInvokeImpl } from './stubs/tauri-core'
@@ -54,7 +54,6 @@ describe('initDragDrop', () => {
     const opened: string[] = []
     await initDragDrop(() => false, (p) => opened.push(p))
     __emit('tauri://drag-drop', PAYLOAD(['/x/skip.png', '/x/file.md', '/x/two.md']))
-    // wait microtask
     await vi.waitFor(() => expect(opened).toEqual(['/x/file.md']))
   })
 

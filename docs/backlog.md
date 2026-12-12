@@ -1,8 +1,7 @@
 # Backlog — Gaps and Open Work
 
 This is a backlog, not a list of shipped features or committed release dates.
-The [product overview](product-overview.md) describes the implemented baseline;
-[architecture](architecture.md) describes the current design.
+[Architecture](architecture.md) describes the current design.
 
 The original feature ideas, acceptance details and open-question IDs are retained
 here so evolving product direction is not lost during implementation updates.
@@ -21,8 +20,7 @@ Specific packages, shortcuts, numeric targets and UI treatments below are
 - [Deferred scope](#deferred-scope)
 - [macOS proxy icon](#macos-proxy-icon)
 
-Release steps and the native acceptance matrix are in the
-[release checklist](release-checklist.md).
+Release steps are in the [README](../README.md#release).
 
 ## Direction
 
@@ -172,13 +170,13 @@ image dimension policy at both sanitization boundaries. Do not globally allow
 Pure policy, rendering boundaries, protocol responses, access decisions, the
 navigation allowlist and deep-link decoding already have automated tests; their
 ownership is in the
-[architecture testing strategy](architecture.md#scenario-ownership). The rows
+[architecture testing strategy](architecture.md#testing-strategy). The rows
 below are the remaining **gaps**: properties that need a native WebView, a real
 Tauri runtime, or a new fixture to prove.
 
 | Boundary | Remaining gap |
 |---|---|
-| Production CSP | No automated check that the theme-bootstrap hash matches `index.html`, or that Shiki WASM, Mermaid/ELK and the render worker run under the production CSP; both are manual in the [release checklist](release-checklist.md#4-security-hardening-checks) |
+| Production CSP | No automated check that the theme-bootstrap hash matches `index.html`, or that Shiki WASM, Mermaid/ELK and the render worker run under the production CSP; both are checked only by hand on a packaged build |
 | Image protocol | No end-to-end WKWebView/WebView2 test of `Sec-Fetch-Dest`, the response `sandbox` CSP, or Windows drive-letter/UNC URLs |
 | Access grants | Command-level decisions are unit-tested, but the native confirmation flow and drag-event ordering need a Tauri-driver or manual test |
 | HTML and SVG | Production WebView behavior for resource-bearing SVG/CSS that the sanitizers allow |
@@ -244,8 +242,7 @@ appropriate supported extension API/toolchain when the feature is scheduled.
 
 ## Planned keyboard shortcuts
 
-Unimplemented bindings; see the
-[product shortcut reference](product-overview.md#keyboard-shortcuts) for shipped ones.
+Unimplemented bindings; shipped ones are declared in `app/src/menu_bar.rs`.
 Use Cmd on macOS and Ctrl on Windows unless an explicitly native feature differs.
 
 | Proposed shortcut | Action / open decision |
@@ -276,6 +273,7 @@ needed, not claims that related behavior is entirely absent.
 | OP-18 | Task write-back undo: none initially, editor-integrated undo, or separate history? | Task writes |
 | OP-21 | Keep Quick Look macOS-only or invest separately in Windows preview? Linux is not currently validated. | Shell preview integration |
 | OP-22 | Reassign/validate Presentation Mode shortcut, considering VS Code and OS/app expectations. | Presentation mode |
+| OP-23 | Keep allowing a document's own `style` on `<span>`/`<pre>`, or strip it? Shiki colors don't depend on it (it runs after sanitizing); stripping blocks styled overlays but changes how existing documents look. | Sanitizer change |
 
 The original task-write proposal favored no separate in-app undo for an initial
 version. Preserve that option, but revisit it now that a full editor exists;

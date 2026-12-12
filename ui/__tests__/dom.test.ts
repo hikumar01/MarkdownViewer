@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
-// dom.ts caches the element lookup in a module-level variable, so each test gets
-// a fresh module (and fresh cache) via resetModules + dynamic import.
+// dom.ts caches the lookup at module level, so each test re-imports it fresh.
 const HTML = `
   <div id="app">
     <div id="editor"></div>

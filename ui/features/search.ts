@@ -112,14 +112,14 @@ export function clearSearch(): void {
 export function updateSearchContent(container: HTMLElement): void {
   scrollContainer = container
   markInstance = new Mark(container)
-  // Re-highlight if the bar is already open after a file reload
+  // Re-highlight after a reload while the bar is open.
   if (isOpen() && inputEl?.value.trim()) {
     runSearch(inputEl.value)
   }
 }
 
 export function initSearch(onFind: () => void = openSearch): void {
-  // Keydown fallback — fires when no menu item captures the shortcut
+  // Fallback for when no menu accelerator captures the shortcut.
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 'f') {
       e.preventDefault()
@@ -127,7 +127,6 @@ export function initSearch(onFind: () => void = openSearch): void {
     }
   }, { capture: true })
 
-  // Click outside the bar closes it
   document.addEventListener('click', (e) => {
     if (isOpen() && !getPanel().contains(e.target as Node)) {
       closeSearch()

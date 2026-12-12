@@ -37,27 +37,19 @@ function isExternal(href: string): boolean {
   return href.startsWith('http://') || href.startsWith('https://')
 }
 
-// True for relative paths (no protocol, not absolute, not anchor-only)
-// that point to a markdown file.
+// Relative link to a Markdown file.
 function isMdLink(href: string): boolean {
   if (!href || href.includes('://') || href.startsWith('#') || href.startsWith('/')) return false
   return /\.(md|markdown)(\?[^#]*)?(#.*)?$/i.test(href)
 }
 
-// Reads a link target from the plain `href` attribute (HTML and SVG 2) or the
-// namespaced `xlink:href` that Mermaid emits for diagram links. The CSS
-// selector `a[href]` matches only the no-namespace attribute, so a selector
-// alone would miss SVG links and let their default navigation run.
+// Mermaid's SVG links carry their target in namespaced `xlink:href`.
 function anchorHref(anchor: Element): string {
   return anchor.getAttribute('href') ?? anchor.getAttributeNS(XLINK_NS, 'href') ?? ''
 }
 
-// Finds the element an in-page fragment (`#foo`) targets. rehype-sanitize
-// rewrites heading `id`s with a `user-content-` clobber-prefix (e.g. a heading
-// slugged `foo` renders as id="user-content-foo"), but author-written link
-// hrefs keep the bare `#foo`. So a raw `#foo` lookup misses every generated
-// heading anchor. Try the literal id first (covers ids from raw HTML), then
-// fall back to the prefixed form.
+// rehype-sanitize prefixes heading ids with `user-content-`, but authored links
+// keep the bare `#foo`. Try the literal id (raw HTML) first, then the prefixed one.
 function findAnchorTarget(container: HTMLElement, id: string): Element | null {
   if (!id) return null
   const escaped = CSS.escape(id)
@@ -73,16 +65,13 @@ export function attachLinkHandlers(
   onMdNavigate: (resolvedPath: string) => void,
 ): void {
   container.addEventListener('click', (e) => {
-    // `a` (not `a[href]`) so HTML anchors and SVG diagram anchors are both
-    // caught, whichever attribute carries their target.
+    // `a`, not `a[href]`, so SVG anchors using `xlink:href` are caught too.
     const anchor = (e.target as Element).closest('a')
     if (!anchor) return
 
-    // Every anchor inside rendered content is handled here. Default the click
-    // to prevented so a link we don't explicitly route (relative non-md paths,
-    // absolute paths, mailto:/tel:/ftp:, custom schemes, etc.) can never
-    // navigate the WebView away from index.html and tear down the running app.
-    // Each branch below then performs the intended in-app action.
+    // Security: always prevent default. Any unrouted link (relative non-md,
+    // absolute, mailto:, custom schemes) would otherwise navigate the WebView
+    // away from index.html and tear down the app.
     e.preventDefault()
     const href = anchorHref(anchor)
 
@@ -102,8 +91,7 @@ export function attachLinkHandlers(
       return
     }
 
-    // Anything else is intentionally inert: preventing default (above) protects
-    // the app shell; no in-app action applies to unsupported link targets.
+    // Other targets are intentionally inert.
   })
 
   container.addEventListener('mouseover', (e) => {

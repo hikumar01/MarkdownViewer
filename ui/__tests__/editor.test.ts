@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { MarkdownEditor } from '../editor/editor'
+import { MarkdownEditor } from '../editor'
 
 let host: HTMLElement
 

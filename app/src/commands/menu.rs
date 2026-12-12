@@ -1,25 +1,21 @@
-//! Menu commands: the frontend's report of what is open (`sync_shell`) and
-//! the "Open Recent" submenu (`sync_recent_menu`). The menu itself, and the
-//! rules that enable and check its items, are in `app_menu.rs`.
+//! The frontend's shell report and the Open Recent submenu; menu rules live in
+//! `menu_bar.rs`.
 
 use std::path::Path;
 use tauri::menu::{MenuItem, MenuItemKind, PredefinedMenuItem};
 
-use crate::app_menu::{self, ShellReport, ShellState};
+use crate::menu_bar::{self, ShellReport, ShellState};
 
-/// Bounds the IPC input only; how many recents are kept is set in
-/// `ui/settings.ts`, which sends the whole list.
+/// Bounds IPC input only; the frontend decides how many recents to keep.
 const MAX_MENU_PATHS: usize = 100;
 
-/// Records what the frontend has open (`ui/shellReport.ts`) and updates the
-/// menu from it. Not `async`, so it runs on the main thread like the menu.
+/// Not `async`, so it runs on the main thread like the menu.
 #[tauri::command]
 pub fn sync_shell(app: tauri::AppHandle, state: tauri::State<'_, ShellState>, report: ShellReport) {
     state.set_report(report);
-    app_menu::apply(&app);
+    menu_bar::apply(&app);
 }
 
-/// What a click on an "Open Recent" item asks for.
 #[derive(Debug, PartialEq)]
 pub enum RecentAction {
     Clear,
@@ -27,11 +23,9 @@ pub enum RecentAction {
     OpenFolder(String),
 }
 
-/// Paths behind the "Open Recent" items, in menu order. Every rebuild bumps
-/// `generation` and embeds it in all item ids ("rf-3-0", "rd-3-0", "rfc-3"),
-/// so rebuilt items never collide with ids Tauri still holds from the previous
-/// build and a click on a stale item is ignored instead of opening whatever
-/// now sits at its index.
+/// Paths behind Open Recent, in menu order. Ids embed a per-rebuild generation
+/// ("rf-3-0") so they never collide with stale ones, and a stale click is
+/// ignored instead of opening whatever now sits at its index.
 #[derive(Default, Debug)]
 struct RecentMenu {
     files: Vec<String>,
@@ -65,8 +59,8 @@ impl RecentMenu {
 #[derive(Default)]
 pub struct RecentPaths {
     menu: std::sync::Mutex<RecentMenu>,
-    // Serializes rebuilds: overlapping syncs would interleave removals and
-    // appends. Never taken on the main thread, which the rebuild waits on.
+    // Stops overlapping rebuilds interleaving. Never taken on the main thread,
+    // which the rebuild waits on.
     rebuild: std::sync::Mutex<()>,
 }
 
@@ -102,14 +96,10 @@ fn recent_label(path: &str, home: Option<&str>) -> String {
     }
 }
 
-/// Rebuilds File → Open Recent from the lists the frontend keeps in
-/// localStorage: recent files, then recent folders (each under a heading when
-/// both are present), then "Clear Recent Items". The open document and folder
-/// are listed too. Entries are not checked on disk; a missing path is reported
-/// when clicked, with an offer to remove it.
+/// Paths are not checked on disk; a missing one is reported when clicked.
 ///
-/// Must be `async`: Tauri menu operations dispatch to the main thread, and a
-/// sync command already runs there, so it would deadlock waiting for itself.
+/// Must be `async`: menu calls dispatch to the main thread, where a sync
+/// command would deadlock waiting for itself.
 #[tauri::command]
 pub async fn sync_recent_menu(
     app: tauri::AppHandle,
@@ -122,8 +112,7 @@ pub async fn sync_recent_menu(
     }
     let _rebuilding = state.rebuild.lock().unwrap_or_else(|p| p.into_inner());
 
-    // Invalidate the old items before touching the menu, so a click that
-    // lands mid-rebuild maps to nothing rather than to a half-updated list.
+    // Invalidate old ids first, so a click mid-rebuild maps to nothing.
     let generation = {
         let mut menu = state.menu();
         menu.generation += 1;
@@ -132,8 +121,7 @@ pub async fn sync_recent_menu(
         menu.generation
     };
 
-    // menu.get() does not reliably locate nested submenus in all Tauri v2
-    // builds, so walk the top-level menus for the "Open Recent" submenu.
+    // menu.get() doesn't reliably find nested submenus, so walk the top level.
     let Some(menu) = app.menu() else {
         return Ok(());
     };
@@ -159,8 +147,7 @@ pub async fn sync_recent_menu(
     }
     let Some(sub) = found_sub else { return Ok(()) };
 
-    // Remove exactly the snapshot count, so a misbehaving remove_at() on an
-    // empty menu can never loop forever.
+    // A fixed count, so a misbehaving remove_at() can never loop forever.
     let item_count = sub.items().map(|v| v.len()).unwrap_or(0);
     for _ in 0..item_count {
         let _ = sub.remove_at(0);
@@ -231,14 +218,14 @@ pub async fn sync_recent_menu(
             menu.folders = folders;
         }
     }
-    // Clear Recent Items follows the list. Menu state changes on the main thread.
+    // Refresh the app menu's Clear Recent Items; apply() needs the main thread.
     let handle = app.clone();
-    app.run_on_main_thread(move || app_menu::apply(&handle))
+    app.run_on_main_thread(move || menu_bar::apply(&handle))
         .map_err(|e| e.to_string())
 }
 
-/// Replaces a leading `home` directory with `~`, only at a path-component
-/// boundary so a sibling such as `/Users/alice2` is left alone.
+/// Replaces a leading `home` with `~`, only at a component boundary so a
+/// sibling such as `/Users/alice2` is left alone.
 fn shorten_path_with_home(path: &str, home: Option<&str>) -> String {
     if let Some(rest) = home.and_then(|home| path.strip_prefix(home))
         && (rest.is_empty() || rest.starts_with(['/', '\\']))
@@ -252,7 +239,6 @@ fn shorten_path_with_home(path: &str, home: Option<&str>) -> String {
 mod tests {
     use super::*;
 
-    // --- shorten_path ------------------------------------------------------
     // Tests use the pure helper: mutating HOME races with tests on other threads.
 
     const HOME: Option<&str> = Some("/Users/alice");
@@ -297,8 +283,6 @@ mod tests {
         assert_eq!(recent_label("/Users/alice/notes", HOME), "notes  ~");
         assert_eq!(recent_label("/srv/wiki", HOME), "wiki  /srv");
     }
-
-    // --- RecentMenu::action ------------------------------------------------
 
     fn recent_menu() -> RecentMenu {
         RecentMenu {

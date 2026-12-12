@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { attachLinkHandlers, setBasePath } from '../events/links'
+import { attachLinkHandlers, setBasePath } from '../features/links'
 import { __invokeCalls, __resetInvoke } from './stubs/tauri-core'
 
 const BASE = '/docs'
@@ -92,8 +92,7 @@ describe('attachLinkHandlers', () => {
   })
 
   it('treats non-md relative links as inert but still prevents default navigation', () => {
-    // preventDefault must fire so the WebView never navigates the shell away
-    // from index.html; the link still performs no in-app action.
+    // Must still preventDefault, or the WebView navigates away from index.html.
     const c = makeContainer('<a href="image.png">img</a>')
     const navs: string[] = []
     attachLinkHandlers(c, (p) => navs.push(p))

@@ -1,9 +1,7 @@
 /**
  * @vitest-environment jsdom
  *
- * mark.js walks and rewrites DOM text nodes (TreeWalker + node splitting).
- * jsdom implements those APIs faithfully; happy-dom's text handling is less
- * complete, so — like purify.test.ts — this suite is pinned to jsdom.
+ * mark.js rewrites text nodes via TreeWalker, which happy-dom implements incompletely.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
@@ -20,9 +18,8 @@ const HTML = `
   </div>
 `
 
-// search.ts caches the panel/input elements in module-level state, so give each
-// test a fresh module (and fresh DOM) via resetModules + dynamic import.
-let mod: typeof import('../events/search')
+// search.ts caches its elements at module level, so each test re-imports it fresh.
+let mod: typeof import('../features/search')
 
 function type(value: string): void {
   const input = document.getElementById('search-input') as HTMLInputElement
@@ -39,7 +36,7 @@ beforeEach(async () => {
   // jsdom does not implement scrollIntoView; activate() calls it on each match.
   Element.prototype.scrollIntoView = vi.fn()
   vi.resetModules()
-  mod = await import('../events/search')
+  mod = await import('../features/search')
 
   const content = document.getElementById('content')!
   content.innerHTML = '<p>alpha beta alpha gamma alpha</p>'
@@ -148,7 +145,7 @@ describe('updateSearchContent', () => {
     type('alpha')
     expect(document.querySelectorAll('#content mark').length).toBe(3)
 
-    // Simulate a reload swapping in fresh content with a different match count.
+    // A reload with a different match count.
     const content = document.getElementById('content')!
     content.innerHTML = '<p>alpha</p>'
     mod.updateSearchContent(content)

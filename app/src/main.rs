@@ -1,9 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod access;
-mod app_menu;
 mod commands;
 mod disk;
+mod menu_bar;
 mod protocol;
 
 use tauri::{Emitter, Listener, Manager};
@@ -12,24 +12,20 @@ const APP_NAME: &str = "Markdown Viewer";
 
 pub struct WatcherState(pub std::sync::Mutex<Option<notify::RecommendedWatcher>>);
 
-// Holds a file path queued during cold launch (RunEvent::Opened fires before
-// the WebView is ready, so the open-file emit is dropped). The frontend pops
-// this once on DOMContentLoaded to recover the path.
+// Cold-launch open: RunEvent::Opened fires before the webview listens, so the
+// frontend pops this once on load.
 pub struct PendingOpen(pub std::sync::Mutex<Option<String>>);
 
-/// Validates a path string from untrusted input (argv, deep links, OS file-association).
-/// Thin Option-returning wrapper around the shared document path validator for
-/// callers that should silently drop on failure (so invalid or dangerous paths
-/// are never forwarded to the frontend).
+/// Canonical document path from untrusted input; `None` so invalid paths are
+/// silently dropped, never forwarded.
 fn safe_document_path(s: &str) -> Option<String> {
     commands::document::canonical_document(s)
         .ok()
         .map(|p| p.to_string_lossy().into_owned())
 }
 
-/// Validates a document the OS handed to the app (Finder, "Open With",
-/// single-instance forwarding, or a confirmed deep link), records it as
-/// user-chosen, and returns the canonical path to forward to the frontend.
+/// Validates and grants a document the OS handed over (Finder, Open With,
+/// single instance, confirmed deep link); returns its canonical path.
 fn grant_trusted_document<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     path: &str,
@@ -40,8 +36,8 @@ fn grant_trusted_document<R: tauri::Runtime>(
     Some(canonical.to_string_lossy().into_owned())
 }
 
-/// Hands a granted document to the frontend: queued for cold launch (the
-/// WebView may not be listening yet) and emitted for the running case.
+/// Queues the path for cold launch, when the webview may not be listening yet,
+/// and emits it for the running case.
 fn deliver_open<R: tauri::Runtime>(app: &tauri::AppHandle<R>, path: String) {
     *app.state::<PendingOpen>()
         .0
@@ -50,12 +46,8 @@ fn deliver_open<R: tauri::Runtime>(app: &tauri::AppHandle<R>, path: String) {
     let _ = app.emit("open-file", path);
 }
 
-/// Extracts the filesystem path from a markdownviewer:// deep-link URL.
-/// Requires the canonical 3-slash form "markdownviewer:///path/to/file.md"
-/// (empty authority + absolute path). Rejects non-empty authority
-/// (e.g. "markdownviewer://hostname/path") to prevent hostname injection.
-/// Percent-escapes are decoded exactly once, so "%20" becomes a space and a
-/// double-encoded "%252E" stays the literal name "%2E" rather than ".".
+/// Path from "markdownviewer:///abs/path". A non-empty authority is rejected to
+/// prevent hostname injection; escapes decode once, so "%252E" stays "%2E".
 fn path_from_deep_link(url: &str) -> Option<String> {
     let rest = url.strip_prefix("markdownviewer://")?;
     if !rest.starts_with('/') {
@@ -69,10 +61,8 @@ fn path_from_deep_link(url: &str) -> Option<String> {
     )
 }
 
-/// Main-window navigation allowlist. Rendered Markdown never navigates the app
-/// window: links are routed by the frontend, and anything that slips through
-/// (an SVG anchor, a scripted location change) is cancelled here instead of
-/// replacing the app with content that could call IPC commands.
+/// Main-window navigation allowlist. Anything that slips past frontend link
+/// routing is cancelled rather than replacing the app with IPC-capable content.
 fn is_app_url(url: &tauri::Url, dev_url: Option<&tauri::Url>) -> bool {
     match url.scheme() {
         "tauri" => url.host_str() == Some("localhost"),
@@ -100,8 +90,7 @@ fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .build()
 }
 
-/// Records native drag-and-drop paths so `classify_drop` only accepts paths
-/// the OS reported, never paths invented by the webview.
+/// Lets `classify_drop` trust only paths the OS reported, never the webview's.
 fn record_drag(access: &access::AccessState, event: &tauri::DragDropEvent) {
     match event {
         tauri::DragDropEvent::Enter { paths, .. } => access.set_drag(paths.clone(), false),
@@ -111,18 +100,9 @@ fn record_drag(access: &access::AccessState, event: &tauri::DragDropEvent) {
     }
 }
 
-/// Guards against off-screen window restoration. `tauri-plugin-window-state`
-/// has a long-standing macOS bug: it reads `outer_position()` (which includes an
-/// invisible title-bar offset) and re-applies that offset on restore, so the
-/// saved rect drifts downward on each launch and — in packaged builds — can end
-/// up below the visible screen. (Disconnecting a monitor between launches causes
-/// the same "restored off-screen" symptom on every platform.)
-///
-/// After the plugin has restored the window, validate the rect against the
-/// window's monitor (falling back to the primary monitor when the window is so
-/// far off-screen that it reports none) and clamp it fully back into bounds. A
-/// single launch heals a bad saved position; a window already fully on-screen is
-/// left untouched, so normal position memory still works.
+/// Clamps the restored window onto its monitor (or the primary one). The
+/// window-state plugin drifts the position by the macOS title-bar offset each
+/// launch, and a disconnected monitor can leave it off-screen anywhere.
 fn ensure_window_on_screen<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
         return;
@@ -140,8 +120,7 @@ fn ensure_window_on_screen<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) 
     let (mon_x, mon_y) = (m_pos.x, m_pos.y);
     let (mon_w, mon_h) = (m_size.width as i32, m_size.height as i32);
 
-    // Largest top-left that still keeps the window fully inside the monitor; when
-    // the window is bigger than the monitor, pin to the monitor's top-left.
+    // Oversized windows pin to the monitor's top-left.
     let max_x = (mon_x + mon_w - win_w).max(mon_x);
     let max_y = (mon_y + mon_h - win_h).max(mon_y);
     let new_x = pos.x.clamp(mon_x, max_x);
@@ -172,15 +151,14 @@ fn main() {
         .manage(commands::folder::FolderState::default())
         .manage(PendingOpen(std::sync::Mutex::new(None)))
         .manage(commands::menu::RecentPaths::default())
-        .manage(app_menu::ShellState::default())
+        .manage(menu_bar::ShellState::default())
         .manage(access::AccessState::default())
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::DragDrop(drag) => {
                 record_drag(&window.state::<access::AccessState>(), drag);
             }
-            // Text commands follow window focus (a native dialog has its own
-            // text fields), and minimizing also moves focus.
-            tauri::WindowEvent::Focused(_) => app_menu::apply(window.app_handle()),
+            // Text commands follow focus; native dialogs have their own fields.
+            tauri::WindowEvent::Focused(_) => menu_bar::apply(window.app_handle()),
             _ => {}
         })
         .on_webview_event(|webview, event| {
@@ -190,25 +168,20 @@ fn main() {
         })
         .register_uri_scheme_protocol("markdownviewer", protocol::handle)
         .setup(|app| {
-            // Grants persist next to the app's other data; if the directory
-            // cannot be resolved, grants last for this session only.
             match app.path().app_data_dir() {
                 Ok(dir) => app.state::<access::AccessState>().load(&dir),
                 Err(err) => eprintln!("Access grants will not persist: {err}"),
             }
-            app_menu::build(app.handle())?;
+            menu_bar::build(app.handle())?;
 
-            // The window-state plugin restores position during window creation
-            // (before this hook runs); pull the window back on-screen if that
-            // restore placed it off the visible area. See ensure_window_on_screen.
+            // The window-state plugin restores position before this hook runs.
             if let Some(window) = app.get_webview_window("main") {
                 ensure_window_on_screen(&window);
             }
 
-            app.on_menu_event(|app, event| app_menu::handle_click(app, event.id().as_ref()));
+            app.on_menu_event(|app, event| menu_bar::handle_click(app, event.id().as_ref()));
 
-            // Any website or app can launch a markdownviewer:// link, so the
-            // user confirms natively before the named file is opened.
+            // Any site or app can fire a deep link, so the user confirms natively.
             let handle = app.handle().clone();
             app.listen("deep-link://new-url", move |event| {
                 let Ok(urls) = serde_json::from_str::<Vec<String>>(event.payload()) else {
@@ -234,8 +207,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::file::watch_file,
-            commands::file::unwatch_file,
+            commands::watcher::watch_file,
+            commands::watcher::unwatch_file,
             commands::document::read_document,
             commands::document::write_document,
             commands::document::write_document_as,
@@ -262,9 +235,7 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
-            // macOS: file opened from Finder, on cold launch or while running.
-            // Covers double-click on .md/.markdown and "Open With" when the
-            // app is the chosen handler. URLs arrive as file:///path/to/file.md.
+            // macOS: Finder opens (double-click, Open With), cold or running.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Opened { urls } = &event {
                 for url in urls {
@@ -275,14 +246,13 @@ fn main() {
                         deliver_open(app, safe);
                     }
                 }
-                app_menu::show_window(app);
+                menu_bar::show_window(app);
             }
 
-            // macOS: closing the window only hides it (below), so a Dock-icon
-            // click must bring it back.
+            // macOS: closing only hides the window, so a Dock click restores it.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = &event {
-                app_menu::show_window(app);
+                menu_bar::show_window(app);
             }
 
             #[cfg(target_os = "macos")]
@@ -296,10 +266,10 @@ fn main() {
                 api.prevent_close();
                 let _ = window.hide();
                 // Nothing on screen for document commands to act on.
-                app_menu::apply(app);
+                menu_bar::apply(app);
             }
 
-            let dirty = || app.state::<app_menu::ShellState>().has_unsaved_changes();
+            let dirty = || app.state::<menu_bar::ShellState>().has_unsaved_changes();
             let needs_confirmation = match &event {
                 tauri::RunEvent::ExitRequested { api, .. } if dirty() => {
                     api.prevent_exit();
@@ -336,8 +306,6 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
-    // --- path_from_deep_link ---------------------------------------------
-
     #[test]
     fn deep_link_extracts_path_from_canonical_three_slash_form() {
         assert_eq!(
@@ -358,8 +326,6 @@ mod tests {
         );
         assert_eq!(path_from_deep_link("markdownviewer:///bad%FF.md"), None);
     }
-
-    // --- is_app_url ---------------------------------------------------------
 
     #[test]
     fn navigation_allows_only_app_origins() {
@@ -393,8 +359,7 @@ mod tests {
 
     #[test]
     fn deep_link_rejects_non_empty_authority() {
-        // markdownviewer://hostname/path — only two slashes between scheme and
-        // first path segment means "hostname" is parsed as authority, not path.
+        // With two slashes, "evil" is the authority, not part of the path.
         assert_eq!(path_from_deep_link("markdownviewer://evil/path.md"), None);
     }
 
@@ -410,8 +375,6 @@ mod tests {
         assert_eq!(path_from_deep_link("markdownviewer:"), None);
         assert_eq!(path_from_deep_link("markdownviewer://"), None);
     }
-
-    // --- safe_document_path -----------------------------------------------
 
     #[test]
     fn safe_path_returns_canonical_string_for_valid_md_file() {

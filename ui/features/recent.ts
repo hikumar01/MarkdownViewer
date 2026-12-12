@@ -4,8 +4,7 @@ import {
   clearDocumentPositions, clearExplorerSessions,
 } from '../settings'
 
-// Clear Recent Items: recent files and folders, plus the reading positions and
-// explorer state saved for them, since those also record what was opened.
+// Also clears reading positions and explorer state: they record what was opened too.
 export function clearRecentItems(): void {
   clearRecentFiles()
   clearRecentFolders()
@@ -13,8 +12,7 @@ export function clearRecentItems(): void {
   clearExplorerSessions()
 }
 
-// Rebuilds File → Open Recent from the stored lists, newest first. What is
-// open now is listed too: it was recorded the moment it opened.
+// Includes what is open now; it is recorded as soon as it opens.
 export async function syncRecentMenu(): Promise<void> {
   try {
     await invoke('sync_recent_menu', { files: getRecentFiles(), folders: getRecentFolders() })

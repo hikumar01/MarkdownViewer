@@ -1,14 +1,9 @@
-//! Rust-owned record of the documents and folders the user has chosen.
+//! Rust-owned grants for the documents and folders the user chose.
 //!
-//! The webview renders untrusted Markdown, so IPC commands must not trust the
-//! paths it sends: if rendered content ever ran script, every command would be
-//! reachable with attacker-chosen arguments. Grants are therefore created only
-//! by trusted native flows — the open, save and folder dialogs, Finder/OS
-//! opens, single-instance forwarding, confirmed deep links and native
-//! drag-and-drop — never by a webview argument alone. They are persisted so
-//! Recent Files, Recent Folders and session restore keep working across
-//! restarts. A path without a grant needs a native confirmation, which the
-//! webview cannot answer.
+//! The webview renders untrusted Markdown, so a webview-supplied path is never
+//! trusted alone. Grants come only from native flows (dialogs, OS opens,
+//! confirmed deep links, native drops) and persist for Recents and restore.
+//! Any other path needs a native confirmation, which the webview cannot answer.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -19,8 +14,7 @@ const MAX_DOCUMENTS: usize = 500;
 const MAX_FOLDERS: usize = 100;
 const STORE_FILE: &str = "access-grants.json";
 
-/// Returned when a path lacks a grant and the user declined (or a prompt was
-/// already showing). The frontend treats it as a silent cancel.
+/// Declined or already prompting; the frontend treats it as a silent cancel.
 pub const NOT_GRANTED: &str = "Access was not granted";
 
 #[derive(Debug, PartialEq)]
@@ -40,21 +34,20 @@ struct Grants {
 struct Session {
     grants: Grants,
     store: Option<PathBuf>,
-    // Document on screen. Its directory scopes in-document link navigation
-    // and the markdownviewer:// image protocol.
+    // Its directory scopes link navigation and the image protocol.
     current_document: Option<PathBuf>,
-    // Reads are numbered when they start; only the newest completed read sets
-    // current_document, matching the frontend, which discards superseded loads.
+    // Only the newest completed read sets current_document, as the frontend
+    // discards superseded loads.
     reads_started: u64,
     read_shown: u64,
-    // Exact path returned by the last Save As dialog; consumed by one write.
+    // Exact Save As dialog result; consumed by one write.
     save_target: Option<PathBuf>,
-    // Paths from the latest native drag event, and whether it was a drop.
+    // Latest native drag event; webview drop paths must match it.
     drag: Vec<PathBuf>,
     dropped: bool,
-    // Paths the user declined this session, so content cannot re-prompt.
+    // Declined this session, so content cannot re-prompt.
     denied: HashSet<PathBuf>,
-    // A confirmation is on screen; further requests are refused, not stacked.
+    // A confirmation is showing; further requests are refused, not stacked.
     prompting: bool,
 }
 
@@ -80,8 +73,7 @@ impl AccessState {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Loads persisted grants from `dir` and saves later grants there.
-    /// A missing or unreadable store starts empty (the user is asked again).
+    /// Loads and persists grants in `dir`; an unreadable store starts empty.
     pub fn load(&self, dir: &Path) {
         let store = dir.join(STORE_FILE);
         let grants = std::fs::read(&store)
@@ -125,16 +117,15 @@ impl AccessState {
         self.lock().denied.contains(canonical)
     }
 
-    /// Numbers a document read so its result can be ordered against others.
+    /// Sequence number used to ignore superseded reads.
     pub fn begin_read(&self) -> u64 {
         let mut session = self.lock();
         session.reads_started += 1;
         session.reads_started
     }
 
-    /// Records the document now shown, using the path returned to the frontend
-    /// (the frontend derives its link and image base directory from it).
-    /// A read that finishes after a newer one has been shown is ignored.
+    /// Records the shown document by the path the frontend resolves links from.
+    /// Ignored if a newer read was already shown.
     pub fn set_current_document(&self, read: Option<u64>, path: &Path) {
         let mut session = self.lock();
         if let Some(read) = read {
@@ -154,15 +145,13 @@ impl AccessState {
         self.current_document()?.parent().map(Path::to_path_buf)
     }
 
-    /// True when `requested` is inside the current document's directory.
     fn within_current_dir(&self, requested: &Path) -> bool {
         self.current_dir()
             .is_some_and(|dir| lexically_within(&dir, requested))
     }
 
-    /// Forgets every remembered document and folder except `keep` and saves
-    /// the result. Session declines stay, so forgetting never lets content
-    /// prompt again for a path the user already refused.
+    /// Drops every grant except `keep`. Session declines survive, so refused
+    /// paths still cannot re-prompt.
     pub fn forget_grants(&self, keep: &[PathBuf]) {
         let mut session = self.lock();
         session.grants.documents.retain(|p| keep.contains(p));
@@ -170,9 +159,8 @@ impl AccessState {
         session.persist();
     }
 
-    /// Decides whether the webview may read `canonical` (requested as
-    /// `requested`) outside an open folder. Markdown files inside the current
-    /// document's directory are allowed so relative links keep working.
+    /// Whether the webview may read a file outside an open folder. Markdown
+    /// beside the current document is allowed so relative links work.
     pub fn document_decision(
         &self,
         requested: &Path,
@@ -202,7 +190,7 @@ impl AccessState {
         self.lock().save_target = path;
     }
 
-    /// Consumes the Save As target if `path` is exactly what the dialog returned.
+    /// Consumes the Save As target only on an exact match.
     pub fn take_save_target(&self, path: &Path) -> bool {
         let mut session = self.lock();
         if session.save_target.as_deref() == Some(path) {
@@ -219,8 +207,7 @@ impl AccessState {
         session.dropped = dropped;
     }
 
-    /// Drag left the window. A completed drop is kept so the frontend can
-    /// still classify it if a platform reports Leave after Drop.
+    /// Keeps a completed drop, since some platforms report Leave after Drop.
     pub fn clear_drag(&self) {
         let mut session = self.lock();
         if !session.dropped {
@@ -228,7 +215,7 @@ impl AccessState {
         }
     }
 
-    /// `Some(dropped)` when every path came from the latest native drag event.
+    /// `Some(dropped)` only if every path came from the latest native drag.
     pub fn drag_status(&self, paths: &[String]) -> Option<bool> {
         let session = self.lock();
         let known = !paths.is_empty()
@@ -247,8 +234,8 @@ impl Drop for PromptGuard<'_> {
     }
 }
 
-/// Grants `canonical` if it already has a grant or the user confirms natively.
-/// Declines are remembered for the session so content cannot re-prompt.
+/// Ok if already allowed or natively confirmed. Declines are remembered for
+/// the session so content cannot re-prompt.
 pub async fn authorize<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     decision: Decision,
@@ -275,8 +262,7 @@ pub async fn authorize<R: tauri::Runtime>(
     }
 }
 
-/// Moves `path` to the front of a most-recent-first list, capped at `cap`.
-/// Returns false when the list was already in that state.
+/// Moves `path` to the front of a capped MRU list; false if already there.
 fn remember(list: &mut Vec<PathBuf>, path: &Path, cap: usize) -> bool {
     if list.first().map(PathBuf::as_path) == Some(path) {
         return false;
@@ -298,11 +284,9 @@ fn normalized(path: &Path) -> Option<String> {
     })
 }
 
-/// True when `path` names an entry below `dir` without `.`/`..` segments.
-/// Deliberately lexical: the frontend builds link and image paths by joining
-/// relative references onto the document directory, and symlinked asset
-/// folders inside that directory must keep working. Callers still
-/// canonicalize before reading and re-validate the final target.
+/// True when `path` is strictly below `dir` with no `.`/`..` segments.
+/// Lexical so symlinked asset folders keep working; callers still
+/// canonicalize and re-validate the target before reading.
 pub fn lexically_within(dir: &Path, path: &Path) -> bool {
     let (Some(dir), Some(path)) = (normalized(dir), normalized(path)) else {
         return false;
@@ -319,8 +303,7 @@ pub fn lexically_within(dir: &Path, path: &Path) -> bool {
             .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
 
-/// Shows a native OK/Cancel confirmation and waits for the answer. Native
-/// dialogs are drawn outside the webview, so rendered content cannot answer them.
+/// Native OK/Cancel prompt; drawn outside the webview, so content cannot answer it.
 pub async fn confirm<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     title: &str,

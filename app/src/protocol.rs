@@ -1,15 +1,11 @@
-// The markdownviewer:// custom URI scheme exists because the file:// scheme would
-// let any markdown content reference arbitrary local files without restriction.
-// By routing local image loads through this custom handler, we control exactly
-// which paths are served: only image files inside the current document's
-// directory, never as a page, and never with script enabled.
+// Serves local images in place of file://, which would expose any local file.
+// Only images in the current document's directory are served, never as a page
+// and never with script.
 //
-// URL format (built by the frontend's localImageUrl, mirroring Tauri's
-// convertFileSrc):
+// URLs (from the frontend's localImageUrl, like convertFileSrc):
 //   macOS/Linux: markdownviewer://localhost/absolute/path/to/image.png
 //   Windows:     http://markdownviewer.localhost/C:/Users/foo/image.png
-// The host is required: wry parses request URLs with the `http` crate, which
-// rejects an empty authority (markdownviewer:///path) before this handler runs.
+// The host is required: wry's `http` parser rejects an empty authority.
 
 use crate::access::{self, AccessState};
 use std::io::Read;
@@ -20,19 +16,16 @@ const IMAGE_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp", "tiff", "avif",
 ];
 
-// Each image is read into memory whole, so a huge file must not exhaust it.
+// Images are read whole into memory, so cap their size.
 const MAX_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
 
-// Applied to every response. Images never need script, and a top-level or
-// framed load of a served SVG must not run its embedded script with the app's
-// privileges: `sandbox` without `allow-scripts` disables script, and
-// `default-src 'none'` blocks any fetch from the served document.
+// A served SVG must never run script, even loaded top-level or framed:
+// `sandbox` disables script and `default-src 'none'` blocks fetches.
 const RESPONSE_CSP: &str = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox";
 
-// Request destinations that render the response as a document rather than as
-// an image. Legitimate image loads never use them. WebView2 sends
-// Sec-Fetch-Dest; WebKit does not for custom schemes, so the CSP above and the
-// main-window navigation guard are what protect macOS and Linux.
+// Destinations that render a document; image loads never use them. WebKit
+// omits Sec-Fetch-Dest for custom schemes, so macOS and Linux rely on the CSP
+// and the navigation guard.
 const DOCUMENT_DESTINATIONS: &[&str] = &["document", "iframe", "frame", "embed", "object"];
 
 fn is_allowed_extension(path: &std::path::Path) -> bool {
@@ -42,8 +35,6 @@ fn is_allowed_extension(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
-// UriSchemeContext replaced &AppHandle in Tauri 2.x — the context provides
-// app_handle(), used here to read the current document's directory.
 pub fn handle<R: tauri::Runtime>(
     ctx: tauri::UriSchemeContext<'_, R>,
     request: Request<Vec<u8>>,
@@ -53,8 +44,7 @@ pub fn handle<R: tauri::Runtime>(
     respond(&request, scope.as_deref())
 }
 
-/// Maps a decoded URL path to a filesystem path. Windows URLs carry the drive
-/// as "/C:/…"; POSIX paths are used as-is.
+/// Windows URL paths carry the drive as "/C:/…"; POSIX paths are used as-is.
 pub fn fs_path_from_url_path(path: &str) -> PathBuf {
     #[cfg(windows)]
     if let Some(rest) = path.strip_prefix('/') {
@@ -66,9 +56,8 @@ pub fn fs_path_from_url_path(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// Serves one image request. `scope` is the directory of the document on
-/// screen: the frontend only rewrites relative image references inside that
-/// directory, so anything else is refused before the filesystem is touched.
+/// Serves one image. Anything outside `scope`, the shown document's directory,
+/// is refused before the filesystem is touched.
 fn respond(request: &Request<Vec<u8>>, scope: Option<&Path>) -> Response<Vec<u8>> {
     let destination = request
         .headers()
@@ -79,7 +68,6 @@ fn respond(request: &Request<Vec<u8>>, scope: Option<&Path>) -> Response<Vec<u8>
         return forbidden();
     }
 
-    // Decode percent-encoded characters (spaces, Unicode filenames, etc.)
     let Ok(decoded) = urlencoding::decode(request.uri().path()) else {
         return not_found();
     };
@@ -88,18 +76,13 @@ fn respond(request: &Request<Vec<u8>>, scope: Option<&Path>) -> Response<Vec<u8>
         return forbidden();
     }
 
-    // Use canonicalize to resolve symlinks at the OS level before any read.
-    // The lexical scope check above already rejected "." and ".." segments
-    // (including double-encoded ones, which decode only once to a literal
-    // "%2E%2E" name). canonicalize also returns Err for non-existent paths, so
-    // missing files yield 404 automatically.
+    // Resolve symlinks so the checks below see the real target. Dot segments
+    // were already rejected (double-encoded ones decode once to a literal name).
     let canonical = match std::fs::canonicalize(&requested) {
         Ok(p) => p,
         Err(_) => return not_found(),
     };
 
-    // Reject directories and non-image file types. Markdown content should
-    // never need to embed arbitrary local files — only images.
     if !canonical.is_file() || !is_allowed_extension(&canonical) {
         return forbidden();
     }
@@ -112,7 +95,7 @@ fn respond(request: &Request<Vec<u8>>, scope: Option<&Path>) -> Response<Vec<u8>
         Ok(_) => return forbidden(),
         Err(_) => return not_found(),
     }
-    // Limit the actual read too: the file may grow after its size was checked.
+    // Cap the read too: the file may grow after the size check.
     let mut bytes = Vec::new();
     if file
         .take(MAX_IMAGE_BYTES + 1)
@@ -192,8 +175,6 @@ mod tests {
     fn accepts_double_extension_where_last_is_image() {
         assert!(is_allowed_extension(&p("photo.backup.png")));
     }
-
-    // --- respond ----------------------------------------------------------
 
     fn request(path: &Path, dest: Option<&str>) -> Request<Vec<u8>> {
         let encoded: String = path

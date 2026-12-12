@@ -1,9 +1,7 @@
 //! Journal of unsaved edits, so a crash or force quit does not lose them.
 //!
-//! One file in the app data directory holds the open document's path, the
-//! version the edits started from, and the edited text. The frontend writes
-//! it while there are unsaved edits, deletes it once they are saved or
-//! discarded, and offers to restore it at the next launch.
+//! One app-data file holds the document path, base version and edited text.
+//! It exists only while edits are unsaved and is offered at the next launch.
 
 use crate::disk::{MAX_BYTES, blocking, replace_file};
 use serde::{Deserialize, Serialize};
@@ -13,8 +11,8 @@ use std::path::{Path, PathBuf};
 use tauri::Manager;
 
 const JOURNAL_FILE: &str = "unsaved-edits";
-// The path and version are one JSON line before the raw text, so escaping
-// never inflates the text past the read limit.
+// Path and version are one JSON line before the raw text, so escaping never
+// inflates the text past the read limit.
 const MAX_HEADER_BYTES: u64 = 64 * 1024;
 const UNAVAILABLE: &str = "Unsaved edits cannot be kept";
 
@@ -73,8 +71,7 @@ fn parse_journal(file: &Path) -> Option<Recovery> {
     })
 }
 
-/// Returns the journal, deleting it if it cannot be used so it is not
-/// offered again.
+/// Deletes an unusable journal so it is not offered again.
 fn read_journal(file: &Path) -> Option<Recovery> {
     if !file.exists() {
         return None;
@@ -117,8 +114,7 @@ pub async fn save_recovery(
     blocking(move || write_journal(&file, recovery), UNAVAILABLE).await
 }
 
-/// Returns edits an earlier session left unsaved, if any. The journal stays
-/// until `clear_recovery`, so declining to decide offers it again next launch.
+/// Kept until `clear_recovery`, so an undecided restore is offered again.
 #[tauri::command]
 pub async fn read_recovery(app: tauri::AppHandle) -> Result<Option<Recovery>, String> {
     let file = journal_file(&app)?;

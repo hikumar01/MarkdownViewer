@@ -1,14 +1,12 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { applyThemePreference, detectTheme } from '../events/theme'
+import { applyThemePreference, detectTheme } from '../features/theme'
 import { getThemePreference } from '../settings'
 
 beforeEach(() => {
   localStorage.clear()
   document.documentElement.className = ''
-  // Do NOT remove the <style data-markdown-theme> element: theme.ts caches a
-  // module-scoped reference to it. If we remove the DOM node, subsequent calls
-  // overwrite the detached element's textContent and never re-append, which
-  // would make the singleton invariant impossible to assert across tests.
+  // Keep <style data-markdown-theme>: theme.ts caches it, and removing it would
+  // leave writes going to a detached node, breaking the singleton assertions.
 })
 
 describe('getThemePreference', () => {

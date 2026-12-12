@@ -1,19 +1,18 @@
-//! Disk helpers shared by the document and recovery commands: the size
-//! limit, running blocking work off the async runtime, and crash-safe file
-//! replacement.
+//! Disk helpers for documents and recovery: size cap, blocking offload and
+//! crash-safe replacement.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Largest document, or set of kept unsaved edits, read or written.
+/// Cap for a document, or for kept unsaved edits, read or written.
 pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
 
-/// Numbers save temp files so concurrent saves in this process never collide.
+/// Keeps temp names unique across concurrent saves in this process.
 static SAVE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-/// Creates an empty hidden file beside `dest` that did not exist before.
+/// Creates a new, empty hidden file beside `dest`.
 fn create_temp_beside(dest: &Path) -> io::Result<PathBuf> {
     let parent = dest.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let name = dest.file_name().ok_or(io::ErrorKind::InvalidInput)?;
@@ -37,8 +36,8 @@ fn write_in_place(dest: &Path, content: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Writes `content` to `temp` with `dest`'s metadata, then renames it over
-/// `dest`. Returns `Ok(false)` when `dest` has to be written in place instead.
+/// Writes `content` to `temp` with `dest`'s metadata and renames it over
+/// `dest`. `Ok(false)` means fall back to an in-place write.
 fn replace_via(temp: &Path, dest: &Path, content: &[u8]) -> io::Result<bool> {
     match fs::metadata(dest) {
         Ok(original) => {
@@ -50,15 +49,13 @@ fn replace_via(temp: &Path, dest: &Path, content: &[u8]) -> io::Result<bool> {
                     return Ok(false);
                 }
             }
-            // Copying first carries over the permissions, so a read-only file
-            // stays unwritable, and on macOS and Windows also extended
-            // attributes such as Finder tags, ACLs and alternate data streams.
+            // Copying first keeps permissions (read-only stays read-only) and,
+            // on macOS/Windows, xattrs, Finder tags, ACLs and alternate streams.
             fs::copy(dest, temp)?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
-                // Replacing a file owned by another user or group would change
-                // who can read it.
+                // A different owner or group would change who can read it.
                 if std::os::unix::fs::chown(temp, Some(original.uid()), Some(original.gid()))
                     .is_err()
                 {
@@ -81,18 +78,15 @@ fn replace_via(temp: &Path, dest: &Path, content: &[u8]) -> io::Result<bool> {
     if let Some(parent) = dest.parent()
         && let Ok(directory) = File::open(parent)
     {
-        // Best effort: also make the rename itself durable.
+        // Best effort: make the rename itself durable.
         let _ = directory.sync_all();
     }
     Ok(true)
 }
 
-/// Saves `content` to `dest` so that a crash, power loss or full disk during
-/// the save leaves the previous file intact instead of truncated: the content
-/// is written and flushed to a sibling temp file that is then renamed over
-/// `dest`. Falls back to the plain in-place write only where a rename would
-/// change the file's identity (hard links, another owner), the directory is
-/// not writable, or the rename is refused.
+/// Crash-safe save: a flushed sibling temp file is renamed over `dest`. Writes
+/// in place only when a rename would change the file's identity (hard links,
+/// another owner), the directory is not writable, or the rename is refused.
 pub fn replace_file(dest: &Path, content: &[u8]) -> io::Result<()> {
     let temp = match create_temp_beside(dest) {
         Ok(temp) => temp,
@@ -117,8 +111,7 @@ pub fn replace_file(dest: &Path, content: &[u8]) -> io::Result<()> {
     }
 }
 
-/// Runs `task` on the blocking thread pool; `failure` is the error if it
-/// cannot finish.
+/// Runs `task` on the blocking pool; `failure` is the error if it dies.
 pub async fn blocking<T: Send + 'static>(
     task: impl FnOnce() -> Result<T, String> + Send + 'static,
     failure: &str,

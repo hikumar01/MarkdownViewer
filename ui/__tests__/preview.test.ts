@@ -1,15 +1,13 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
-// renderPreview orchestrates the render pipeline + post-render passes. Mock every
-// dependency so the test exercises preview.ts's own logic (ordering + the
-// stale-token concurrency guard) without pulling in Shiki/Mermaid/DOM work.
+// Mock every dependency to test preview.ts's own ordering and stale-render guard.
 vi.mock('../renderer/renderClient', () => ({ renderMarkdown: vi.fn() }))
 vi.mock('../renderer/purify', () => ({ sanitizeHtml: vi.fn((h: string) => h) }))
 vi.mock('../renderer/mermaid', () => ({ renderMermaidBlocks: vi.fn() }))
 vi.mock('../renderer/codeBlocks', () => ({ attachCopyButtons: vi.fn() }))
-vi.mock('../events/images', () => ({ attachImageHandlers: vi.fn() }))
-vi.mock('../events/toc', () => ({ updateToc: vi.fn() }))
-vi.mock('../events/search', () => ({ updateSearchContent: vi.fn() }))
+vi.mock('../features/images', () => ({ attachImageHandlers: vi.fn() }))
+vi.mock('../features/toc', () => ({ updateToc: vi.fn() }))
+vi.mock('../features/search', () => ({ updateSearchContent: vi.fn() }))
 vi.mock('../dom', () => ({ getElements: vi.fn() }))
 
 import { renderPreview } from '../preview'
@@ -17,9 +15,9 @@ import { renderMarkdown } from '../renderer/renderClient'
 import { sanitizeHtml } from '../renderer/purify'
 import { renderMermaidBlocks } from '../renderer/mermaid'
 import { attachCopyButtons } from '../renderer/codeBlocks'
-import { attachImageHandlers } from '../events/images'
-import { updateToc } from '../events/toc'
-import { updateSearchContent } from '../events/search'
+import { attachImageHandlers } from '../features/images'
+import { updateToc } from '../features/toc'
+import { updateSearchContent } from '../features/search'
 import { getElements } from '../dom'
 
 function deferred<T>() {
@@ -104,8 +102,7 @@ describe('renderPreview', () => {
       .mockReturnValueOnce(mm1.promise)
       .mockReturnValueOnce(Promise.resolve(undefined as unknown as void))
 
-    // Start the first render and let it pass the first guard and reach the
-    // mermaid await (which stays pending on mm1).
+    // The first render passes the first guard and parks on the mermaid await (mm1).
     const p1 = renderPreview('a', '')
     md1.resolve('<p>1</p>')
     await tick()
@@ -117,14 +114,12 @@ describe('renderPreview', () => {
     await p2
     expect(el.innerHTML).toBe('<p>2</p>')
 
-    // Now let the first render's mermaid finish — it must detect it is stale and
-    // not run the trailing passes again.
+    // The stale render's mermaid finishes; it must skip the trailing passes.
     mm1.resolve()
     await p1
 
     expect(el.innerHTML).toBe('<p>2</p>')
-    // Both renders reached the DOM write (attachImageHandlers), but only the
-    // winner ran the trailing passes.
+    // Both renders wrote the DOM; only the winner ran the trailing passes.
     expect(attachImageHandlers).toHaveBeenCalledTimes(2)
     expect(attachCopyButtons).toHaveBeenCalledTimes(1)
     expect(updateToc).toHaveBeenCalledTimes(1)

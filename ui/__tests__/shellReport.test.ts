@@ -21,9 +21,8 @@ describe('shell report', () => {
   afterEach(() => vi.restoreAllMocks())
 
   it('has exactly the fields Rust accepts', () => {
-    // Typed as ShellReport, so tsc rejects a missing or extra field. Rust
-    // parses the same fixture and rejects one with a field missing or added
-    // (app_menu.rs), so the two definitions can't drift apart.
+    // tsc checks the fields here and Rust parses the same fixture (menu_bar.rs),
+    // so the two definitions can't drift apart.
     const sample: ShellReport = { ...FACTS, document: 'markdown', typing: false }
     expect(sample).toEqual(JSON.parse(fixture))
   })

@@ -3,7 +3,7 @@ import type { Options } from 'rehype-sanitize'
 
 const existingAll = (defaultSchema.attributes?.['*'] ?? []) as string[]
 
-// Helpers to merge per-element allow-lists without dropping defaults.
+// Extends each tag's default allow-list rather than replacing it.
 const elem = (tag: string) =>
   [...((defaultSchema.attributes?.[tag] ?? []) as string[])]
 
@@ -14,20 +14,17 @@ export const sanitizeOptions: Options = {
 
     '*': [
       ...existingAll,
-      // GFM task lists use .task-list-item; heading anchors use class names;
-      // blocking className breaks GFM rendering. rehype-sanitize uses HAST
-      // property names ('className'), not HTML attribute names ('class').
+      // GFM task lists and heading anchors need classes. HAST name, not 'class'.
       'className',
-      // 'style' is intentionally NOT allowed globally — see span/pre below.
-      // 'id' is intentionally NOT allowed globally — see h1-h6 below.
+      // Not 'style' or 'id': those are allowed only on the tags below.
     ],
 
-    // Shiki inlines all syntax token colors as `style` on <span> elements and
-    // background colors as `style` on <pre>. Allow only on these two tags.
+    // Authored `style` survives only on <span>/<pre>. Shiki runs after this pass,
+    // so this allowance is not what keeps its colors.
     span: [...elem('span'), 'style'],
     pre:  [...elem('pre'),  'style', 'className'],
 
-    // Allow id on headings only — used for in-page anchor navigation.
+    // In-page anchor targets.
     h1: [...elem('h1'), 'id'],
     h2: [...elem('h2'), 'id'],
     h3: [...elem('h3'), 'id'],
@@ -38,9 +35,7 @@ export const sanitizeOptions: Options = {
 
   protocols: {
     ...defaultSchema.protocols,
-    // markdownviewer:// is the custom scheme used by the Rust protocol handler
-    // to serve local images. Without this, rehype-sanitize strips the scheme
-    // from every img src, silently breaking all relative local images.
+    // Local images use markdownviewer://; without it every local img src is stripped.
     src: [...(defaultSchema.protocols?.src ?? []), 'markdownviewer'],
   },
 }

@@ -29,8 +29,7 @@ function applyVisibility(panel: HTMLElement, visible: boolean): void {
   document.getElementById('app')?.classList.toggle('toc-open', visible)
 }
 
-// Re-applies the saved preference (e.g. after a reset); `hasToc` is false
-// when no Markdown document is open, which keeps the panel hidden.
+// `hasToc` is false without an open Markdown document, keeping the panel hidden.
 export function refreshTocVisibility(hasToc: boolean): void {
   applyVisibility(getPanel(), hasToc && isTocVisible())
 }
@@ -43,8 +42,7 @@ export function toggleToc(): boolean {
 }
 
 export function initToc(): void {
-  // The TOC is meaningful only for an open document. Start hidden; visibility is
-  // applied from the saved preference by updateToc() once a file is loaded.
+  // Hidden until a document loads; updateToc() then applies the saved preference.
   applyVisibility(getPanel(), false)
 }
 
@@ -54,7 +52,6 @@ export function clearToc(): void {
   activeId = null
   const panel = getPanel()
   panel.innerHTML = ''
-  // No document → the panel must not linger on screen (see initToc).
   applyVisibility(panel, false)
 }
 
@@ -128,9 +125,8 @@ export function updateToc(container: HTMLElement): void {
   panel.appendChild(list)
   applyVisibility(panel, isTocVisible())
 
-  // Observe headings relative to the scroll container (#content).
-  // rootMargin shrinks the intersection zone to a band near the top of the
-  // container so only the heading the user is currently reading is active.
+  // The rootMargin narrows intersection to a band near the top of #content, so
+  // only the heading being read is active.
   observer = new IntersectionObserver(
     (observations) => {
       const intersecting = observations

@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { FolderExplorer } from '../explorer'
+import { FolderExplorer } from '../explorer/explorer'
 import { __resetInvoke, __setInvokeImpl, __invokeCalls } from './stubs/tauri-core'
 import { __emit, __resetEvents } from './stubs/tauri-event'
 import { __getConfirmCalls, __resetDialog, __setConfirmResult } from './stubs/tauri-dialog'
 import { addRecentFolder, getExplorerSession, getRecentFolders, setExplorerSession } from '../settings'
-import { clearRecentItems } from '../events/recent'
+import { clearRecentItems } from '../features/recent'
 import { initShellSync } from '../shellReport'
 
 const HTML = `<div id="app"><main id="content">Current document</main>

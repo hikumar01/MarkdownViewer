@@ -1,10 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { initToc, isTocVisible, toggleToc, updateToc, clearToc, refreshTocVisibility } from '../events/toc'
+import { initToc, isTocVisible, toggleToc, updateToc, clearToc, refreshTocVisibility } from '../features/toc'
 
 beforeEach(() => {
   localStorage.clear()
   document.body.innerHTML = '<div id="app"></div>'
-  // updateToc relies on IntersectionObserver; provide a no-op stub.
+  // updateToc needs an IntersectionObserver.
   vi.stubGlobal('IntersectionObserver', class {
     observe(): void {}
     unobserve(): void {}
@@ -43,8 +43,7 @@ describe('isTocVisible', () => {
 
 describe('initToc / toggleToc', () => {
   it('creates the panel but keeps it hidden until a document loads', () => {
-    // No file is open at init, so the panel is hidden regardless of the saved
-    // preference; updateToc applies the real visibility once a file is loaded.
+    // Hidden at init whatever the preference; updateToc applies it once a file loads.
     initToc()
     const panel = document.getElementById('toc')!
     expect(panel).not.toBeNull()

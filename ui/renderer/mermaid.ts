@@ -1,36 +1,22 @@
 import mermaid from 'mermaid'
 import { sanitizeSvgFragment } from './svgSanitize'
 
-// Running counter for unique mermaid render IDs within a session. A simple
-// counter avoids stale render IDs without relying on Mermaid's private APIs.
+// Unique id per render so Mermaid never serves a cached SVG; avoids the private
+// mermaidAPI.reset(). The 'mermaid-' prefix can't collide with heading ids.
 let diagramCounter = 0
 
 export function initMermaid(theme: 'default' | 'dark'): void {
   mermaid.initialize({
-    // WHY startOnLoad: false — we control when diagrams render (after the HTML
-    // is injected into the DOM), not on DOMContentLoaded.
+    // We render after the HTML is in the DOM, not on DOMContentLoaded.
     startOnLoad: false,
     theme,
-    // Preserve HTML labels; sanitize generated SVG before preview insertion.
-    // This is not Mermaid's iframe-based 'sandbox' security mode.
+    // Keeps HTML labels; the SVG is sanitized before insertion. Not the iframe 'sandbox' mode.
     securityLevel: 'loose',
   })
 }
 
-// WHY a custom DOM sanitizer (sanitizeSvgFragment, svgSanitize.ts) instead of
-// DOMPurify: Mermaid renders node labels as <foreignObject><div><span><p>
-// inside the SVG. DOMPurify's namespace validation removes HTML-namespace
-// elements (div/span/p) that are children of SVG-namespace foreignObject,
-// regardless of ADD_TAGS or ADD_ATTR options — this leaves every node box empty.
-// A DOM-based walk avoids all namespace-check stripping: it parses once via
-// DOMParser (which correctly switches to HTML-content mode inside foreignObject
-// per the HTML5 spec), then removes only the actual threats in-place.
-
-// Renders one mermaid `source` to a sanitized DocumentFragment using a fresh
-// unique id (so Mermaid never serves a stale cached SVG). Returns null when the
-// fragment is empty after sanitization — e.g. a diagram whose only content was
-// stripped. Throws on a Mermaid parse/render failure; callers decide how to
-// present that. Shared by renderMermaidBlocks and rerenderMermaidTheme.
+// Uses sanitizeSvgFragment, not DOMPurify, whose namespace checks strip the HTML labels
+// inside <foreignObject>. Returns null if nothing survives; throws on Mermaid errors.
 async function renderToFragment(source: string): Promise<DocumentFragment | null> {
   const id = `mermaid-${diagramCounter++}`
   const { svg } = await mermaid.render(id, source)
@@ -38,10 +24,7 @@ async function renderToFragment(source: string): Promise<DocumentFragment | null
   return fragment.firstChild ? fragment : null
 }
 
-// Re-renders every already-rendered mermaid figure in `container` using the
-// current mermaid theme (set via the most recent initMermaid call). Called on
-// OS theme change instead of reloading the entire file, so scroll position is
-// preserved and only the SVGs update.
+// Re-renders in place on a theme change, preserving scroll instead of reloading the file.
 export async function rerenderMermaidTheme(container: HTMLElement): Promise<void> {
   const figures = Array.from(
     container.querySelectorAll<HTMLElement>('figure.mermaid-diagram[data-mermaid-src]'),
@@ -52,8 +35,7 @@ export async function rerenderMermaidTheme(container: HTMLElement): Promise<void
       const fragment = await renderToFragment(figure.dataset.mermaidSrc ?? '')
       if (fragment) figure.replaceChildren(fragment)
     } catch {
-      // Leave the existing diagram in place rather than replacing with an
-      // error on a theme change — the diagram was valid when first rendered.
+      // Keep the old diagram; it rendered fine before the theme change.
     }
   }
 }
@@ -64,13 +46,6 @@ export async function renderMermaidBlocks(container: HTMLElement): Promise<void>
   )
 
   if (blocks.length === 0) return
-
-  // renderToFragment's incrementing diagramCounter guarantees a unique ID for
-  // every render call, so Mermaid never serves a stale cached SVG for a new
-  // render pass. mermaidAPI.reset() (a private internal API) is intentionally
-  // NOT called — unique IDs make it redundant, and private APIs can break
-  // across versions. The 'mermaid-' id prefix also prevents collision with
-  // heading anchor ids from remark-rehype.
 
   for (const pre of blocks) {
     const source = pre.querySelector('code')?.textContent ?? ''
@@ -93,8 +68,7 @@ export async function renderMermaidBlocks(container: HTMLElement): Promise<void>
       figure.className = 'mermaid-diagram'
       figure.setAttribute('role', 'img')
       figure.setAttribute('aria-label', 'Mermaid diagram')
-      // Store the source so re-theming can re-render figures in-place without
-      // a full file reload (see rerenderMermaidTheme below).
+      // Lets rerenderMermaidTheme redraw without a file reload.
       figure.dataset.mermaidSrc = source
       figure.appendChild(cleanFragment)
 

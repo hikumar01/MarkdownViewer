@@ -1,12 +1,11 @@
 import { invoke } from '@tauri-apps/api/core'
 
-// Unsaved edits are copied to a journal in the app data folder so a crash or
-// force quit does not lose them; the next launch offers to restore them.
+// Unsaved edits are journaled in app data so a crash or force quit doesn't lose
+// them; the next launch offers to restore them.
 
 export interface Recovery {
   path: string
-  // Version of the file the edits started from, so saving the restored edits
-  // still asks before overwriting changes another program made since.
+  // Version the edits started from, so saving them still detects external changes.
   version: string | null
   text: string
 }
@@ -15,8 +14,7 @@ export interface Recovery {
 export const RECOVERY_SAVE_MS = 1000
 
 export class RecoveryJournal {
-  // Writes and deletes run one at a time in call order, so a write that
-  // started before a delete can never land after it.
+  // Serializes writes and deletes so a write can never land after a later delete.
   private queue: Promise<void> = Promise.resolve()
   private timer: ReturnType<typeof setTimeout> | null = null
   private latest: Recovery | null = null
@@ -28,8 +26,7 @@ export class RecoveryJournal {
     this.waitMs = waitMs
   }
 
-  // Writes `edits` within waitMs. Calls in the meantime replace them, so
-  // typing writes at most once per waitMs.
+  // Writes the latest edits at most once per waitMs.
   keep(edits: Recovery): void {
     this.latest = edits
     this.kept = true
@@ -42,13 +39,13 @@ export class RecoveryJournal {
     }, this.waitMs)
   }
 
-  // Deletes the journal this session kept, if any. Resolves once done.
+  // Deletes this session's journal, if any.
   clear(): Promise<void> {
     if (!this.kept) return this.queue
     return this.discard()
   }
 
-  // Deletes the journal, including one left by an earlier session.
+  // Deletes the journal, even one left by an earlier session.
   discard(): Promise<void> {
     if (this.timer !== null) clearTimeout(this.timer)
     this.timer = null
@@ -57,8 +54,7 @@ export class RecoveryJournal {
     return this.run(() => invoke('clear_recovery'))
   }
 
-  // Returns edits an earlier session left unsaved. They stay on disk until
-  // the caller restores them (and keeps them again) or discards them.
+  // Edits an earlier session left; they stay on disk until restored or discarded.
   read(): Promise<Recovery | null> {
     return invoke<Recovery | null>('read_recovery').then(saved => saved ?? null)
   }

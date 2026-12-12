@@ -98,15 +98,12 @@ describe('resolveWithinBase', () => {
 
   describe('boundary cases', () => {
     it('rejects path that is a sibling of the base directory', () => {
-      // After normalising "../docs2/x" against "/home/user/docs/",
-      // result becomes "/home/user/docs2/x", which is NOT inside base.
+      // Normalizes to /home/user/docs2/x, outside base.
       expect(resolveWithinBase('/home/user/docs', '../docs2/x.png')).toBeNull()
     })
 
     it('rejects a prefix-match attack (base + suffix without slash)', () => {
-      // /home/user/docs2 starts with /home/user/docs but is a different dir.
-      // Helper appends a '/' to base, so this should not be reachable, but
-      // covers the documented invariant.
+      // Shares base's string prefix; the '/' appended to base must reject it.
       expect(resolveWithinBase('/home/user/docs', '../docs2-evil/x')).toBeNull()
     })
   })
