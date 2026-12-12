@@ -23,13 +23,6 @@ const IMAGE_EXTENSIONS: &[&str] = &[
 // Each image is read into memory whole, so a huge file must not exhaust it.
 const MAX_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
 
-fn is_allowed_extension(path: &std::path::Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
-        .unwrap_or(false)
-}
-
 // Applied to every response. Images never need script, and a top-level or
 // framed load of a served SVG must not run its embedded script with the app's
 // privileges: `sandbox` without `allow-scripts` disables script, and
@@ -41,6 +34,13 @@ const RESPONSE_CSP: &str = "default-src 'none'; img-src data:; style-src 'unsafe
 // Sec-Fetch-Dest; WebKit does not for custom schemes, so the CSP above and the
 // main-window navigation guard are what protect macOS and Linux.
 const DOCUMENT_DESTINATIONS: &[&str] = &["document", "iframe", "frame", "embed", "object"];
+
+fn is_allowed_extension(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
 
 // UriSchemeContext replaced &AppHandle in Tauri 2.x — the context provides
 // app_handle(), used here to read the current document's directory.
@@ -55,7 +55,7 @@ pub fn handle<R: tauri::Runtime>(
 
 /// Maps a decoded URL path to a filesystem path. Windows URLs carry the drive
 /// as "/C:/…"; POSIX paths are used as-is.
-pub(crate) fn fs_path_from_url_path(path: &str) -> PathBuf {
+pub fn fs_path_from_url_path(path: &str) -> PathBuf {
     #[cfg(windows)]
     if let Some(rest) = path.strip_prefix('/') {
         let bytes = rest.as_bytes();
@@ -69,7 +69,7 @@ pub(crate) fn fs_path_from_url_path(path: &str) -> PathBuf {
 /// Serves one image request. `scope` is the directory of the document on
 /// screen: the frontend only rewrites relative image references inside that
 /// directory, so anything else is refused before the filesystem is touched.
-pub(crate) fn respond(request: &Request<Vec<u8>>, scope: Option<&Path>) -> Response<Vec<u8>> {
+fn respond(request: &Request<Vec<u8>>, scope: Option<&Path>) -> Response<Vec<u8>> {
     let destination = request
         .headers()
         .get("sec-fetch-dest")

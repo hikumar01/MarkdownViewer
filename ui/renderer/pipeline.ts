@@ -15,6 +15,8 @@ import { localImageUrl, resolveImageSrc } from './resolvePath'
 import { collectBundlePlugins, defaultEnabledBundles } from './bundles'
 import type { BundleId } from './bundles'
 
+const PASSTHROUGH_PREFIXES = ['data:', 'blob:'] as const
+
 // ---------------------------------------------------------------------------
 // rehypeExtractMermaid
 // ---------------------------------------------------------------------------
@@ -56,11 +58,6 @@ const rehypeExtractMermaid: Plugin<[], HastRoot> = () => {
 // ---------------------------------------------------------------------------
 // rehypeResolveImages
 // ---------------------------------------------------------------------------
-
-const PASSTHROUGH_PREFIXES = [
-  'data:',
-  'blob:',
-] as const
 
 function isInlineImageSource(src: string): boolean {
   return PASSTHROUGH_PREFIXES.some((prefix) => src.startsWith(prefix))

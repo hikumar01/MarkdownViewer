@@ -48,6 +48,12 @@ does not certify Windows.
 
 ## 2. Package and sign
 
+- Bump the version in `app/Cargo.toml`, `app/tauri.conf.json` and
+  `package.json` together; `Cargo.lock` follows on the next `cargo build`
+  without `--locked`. `version.test.ts` fails while any of the four differ.
+- Build from a clean checkout of the release commit. On macOS, About Markdown
+  Viewer shows `Version <version> (<commit>)`, and the commit matches
+  `git rev-parse --short=7 HEAD`.
 - `pnpm bundle` produces host bundles in `app/target/release/bundle/`:
   `.app`/`.dmg` on macOS, NSIS `.exe` and `.msi` on Windows.
 - Confirm `app/build.rs` regenerated icons from `app/icons/icon.svg`.
@@ -94,6 +100,23 @@ list it.
 - **Unsaved edits survive a crash.** While a document has unsaved edits, they
   are kept in `unsaved-edits` in the app data directory. After a crash or forced
   quit, the next launch offers Restore Unsaved Changes.
+- **Unsaved Changes offers Save.** Close File, Close Folder, opening another
+  document, Back/Forward and quitting with unsaved edits ask Save, Don't Save
+  or Cancel instead of Discard or Cancel.
+- **Close Folder closes its document.** A document inside the folder closes
+  with it; one opened from elsewhere stays open.
+- **Opening a folder closes a document from elsewhere.** File → Open Folder, a
+  dropped folder and Open Recent keep a document inside the new folder and
+  close one outside it, asking Save, Don't Save or Cancel first when it has
+  unsaved edits.
+- **Menu items grey out.** Items that don't apply are disabled instead of
+  doing nothing: the Edit menu with no document or text field, Clear Recent
+  Items with nothing recent, and on macOS document commands while the window
+  is closed.
+- **About shows the build (macOS).** About Markdown Viewer shows the commit
+  after the version instead of repeating the version.
+- **Dock icon reopens the window (macOS).** After the red close button hides
+  the window, clicking the Dock icon shows it again.
 - **Maintenance menu.** App menu on macOS, end of the File menu on
   Windows/Linux. Point users here instead of telling them to delete app-data
   folders.
@@ -131,16 +154,24 @@ area is mapped in the
    installer runs without being asked.
 1. **Launch:** normal launch, saved document, missing saved document, CLI and
    deep link, cold and warm file association, a second instance, and window
-   bounds after a monitor is disconnected. Cold-start positional arguments are
+   bounds after a monitor is disconnected. In light and dark themes, the window
+   shows the styled welcome screen or document without a lasting blank or
+   unstyled page. On macOS, close the window with the red button, then click
+   the Dock icon: the window returns with the same document. Cold-start
+   positional arguments are
    [deferred](backlog.md#deferred-scope).
 1. **Pickers:** file, folder and Save As success, cancel and permission failure.
    Selecting a file outside the active root must not corrupt the explorer state.
+   Opening a folder keeps a document inside it and closes one outside it, after
+   Unsaved Changes when it has edits; Cancel keeps it open beside the folder.
 1. **Reading:** representative GFM, long prose/code/tables, valid and invalid
    diagrams, local/broken/blocked images, unsupported encoding or binary, and
-   near-limit and over-limit files.
+   near-limit and over-limit files. A large document renders without an
+   Unexpected Error.
 1. **Editing:** Markdown and text edits, dirty marker, save failure, Save As
-   cancellation, unsupported extension, cancelling close/navigation/quit, and
-   typing during a save. Saving keeps the file's permissions and, on macOS,
+   cancellation, unsupported extension, and typing during a save. Unsaved
+   Changes on Close File, Close Folder, opening another document, Back and quit:
+   Save (also when the save fails), Don't Save and Cancel. Saving keeps the file's permissions and, on macOS,
    Finder tags; a read-only file fails without being changed; on Windows, save
    while another app holds the file open. Edit, change the file in another app,
    then Save: File Changed on Disk appears; Cancel keeps the edits, Overwrite
@@ -164,12 +195,14 @@ area is mapped in the
    verify nothing escapes the root.
 1. **Drops:** directory, dotted directory, extensionless text, unsupported item,
    multiple candidates, stale drag-enter after leave, and a dirty document that
-   must be retained.
+   must be retained. A dropped folder closes a document outside it, as File →
+   Open Folder does.
 1. **Persistence and grants:** many expanded paged branches, selected alias,
    scroll restoration when the folder is reopened (and none for a different
    folder), no folder reopened at launch, missing root and removal from Open
    Recent, Close File and Close Folder together at the end of the File menu's
-   main group, Close Folder with Cmd/Ctrl+Shift+W, a document outside the root,
+   main group, Close Folder with Cmd/Ctrl+Shift+W closing a document inside the
+   root (with and without unsaved edits) and leaving one outside the root open,
    and the one-time prompts
    described in [upgrade notes](#3-upgrade-notes-for-this-release).
 1. **Open Recent:** files and folders both listed under headings; a document
@@ -182,6 +215,18 @@ area is mapped in the
    diagrams, open another, go Back, and quit and relaunch — each returns to the
    same heading. Repeat in Edit Mode for the cursor, and with a plain-text file.
    An externally changed file keeps the current place on reload.
+1. **Menus:** with nothing open, only Open File…, Open Folder…, Open Recent,
+   Theme and Maintenance are enabled, Clear Recent Items only when Open Recent
+   lists something, and the Edit menu is greyed. With a document open, Save is
+   enabled only after an edit and Table of Contents only for Markdown; Back,
+   Forward, Close Folder and Folder Explorer follow history and the folder.
+   Cmd/Ctrl+Z, X, C, V and A work in the editor, Find, explorer search and the
+   filename field of the Open and Save As dialogs; Copy works on selected
+   preview text. Check marks follow Edit Mode, the TOC, the explorer and the
+   theme, including after Cancel in Unsaved Changes and after Reset
+   Preferences. On macOS, close the window with the red button: document,
+   folder and Edit items grey out, and Open File… or Open Recent shows the
+   window again.
 1. **Maintenance:** each item from the app menu (macOS) and the File menu
    (Windows/Linux); Cancel changes nothing; Reset Preferences restores the
    system theme and TOC immediately; Reset All App Data with unsaved changes
@@ -195,7 +240,8 @@ area is mapped in the
    requests, and inert unsupported links.
 1. **Packaging:** icon regeneration, correct associations and scheme, clean
    install, launch and uninstall, signing/notarization, and Windows installer
-   prerequisites.
+   prerequisites. A release build has no View → Developer Tools item and no
+   Inspect Element.
 
 ## 6. Sign-off
 

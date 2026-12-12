@@ -72,6 +72,7 @@ operating system's WebView.
 | Theme | System/Light/Dark preference; local code palettes and diagram re-theming |
 | Persistence | Window bounds, preferences, recents, last document, per-folder explorer state and per-document reading position |
 | Maintenance | Clear recents, reset preferences, forget granted locations or reset all app data from the menu |
+| Menus | Items that don't apply are greyed out, not hidden; About shows the version and build commit (macOS) |
 
 These are the current baseline. Future syntax and product proposals remain in
 [backlog.md](backlog.md), not hidden inside the feature list.
@@ -184,8 +185,8 @@ format made every local image fail to load.
 | Entry point | Behavior |
 |---|---|
 | File → Open File / Cmd/Ctrl+O | Native picker starts from the current or last successful location |
-| File → Open Folder / Cmd/Ctrl+Shift+O | Native folder picker changes browsing context, not the document |
-| Drag-and-drop | A supported file opens directly when no document is open; replacing an open document first asks for confirmation, then the normal unsaved-changes guard applies; a directory becomes the explorer root |
+| File → Open Folder / Cmd/Ctrl+Shift+O | Native folder picker changes the browsing context; a document outside the new folder closes, after Unsaved Changes if it has edits |
+| Drag-and-drop | A supported file opens directly when no document is open; replacing an open document first asks for confirmation, then the normal unsaved-changes guard applies; a directory becomes the explorer root, like File → Open Folder |
 | Native association | Bundles register `.md` / `.markdown`; macOS Finder opens are handled on cold launch and while running |
 | Additional-instance CLI path | A supported path is forwarded to the running instance; ordinary cold-start positional arguments are not consumed ([deferred](backlog.md#deferred-scope)) |
 | Deep link | `markdownviewer:///absolute/path/to/file.md` uses an empty authority; the path is percent-decoded once, validated, and opened only after an "Open Linked File?" confirmation |
@@ -212,8 +213,12 @@ once; after you accept, the app remembers it.
 ### Folder browsing and plain text
 
 Open a folder with the native picker, a directory drop, or File → Open Recent,
-and close it with File → Close Folder (Cmd/Ctrl+Shift+W). Changing or closing
-the folder does not close the active document or discard its edits.
+and close it with File → Close Folder (Cmd/Ctrl+Shift+W). Opening a folder
+keeps a document inside it and closes one from elsewhere, first asking
+**Unsaved Changes** (Save, Don't Save or Cancel) when it has edits; Cancel keeps
+the document open beside the new folder. Closing the folder closes the document
+if it is inside the folder, asking the same way; a document from elsewhere
+stays open.
 
 The explorer provides:
 
@@ -272,9 +277,11 @@ preview, and proportional scroll synchronization. Plain text uses a full-width
 editor without a Markdown preview.
 
 Save writes to the current file; Save As chooses a new location and preserves the
-document kind. A title marker indicates unsaved edits. Document navigation and
-close actions use dirty-state guards; external-change notifications do not
-silently replace a dirty editor. If another program changed the file while you
+document kind. A title marker indicates unsaved edits. With unsaved edits,
+closing the document or its folder, opening another document, Back/Forward and
+quitting ask **Unsaved Changes** (Save, Don't Save or Cancel); if the save fails,
+nothing closes. Leaving Edit Mode asks to discard them instead.
+External-change notifications do not silently replace a dirty editor. If another program changed the file while you
 were editing, Save asks before overwriting it (**File Changed on Disk**:
 Overwrite or Cancel); Cancel keeps your edits, and discarding them then shows
 the other program's version. Saving replaces the file in one step, so a
@@ -292,8 +299,9 @@ as well as Edit Mode and defaults to the current file's folder/name.
 
 If a dirty file disappears, Save As recovery is offered. Canceling the picker or
 a failed recovery write keeps the buffer; explicit discard closes it. Ordinary
-native quit/Windows close uses a dirty confirmation; macOS native window close
-hides the app without discarding the session. A forced quit or crash cannot be
+native quit and Windows window close ask the same Unsaved Changes question. On
+macOS, closing the window hides it without discarding the session, and clicking
+the Dock icon brings it back. A forced quit or crash cannot be
 intercepted; the recovery journal covers it instead.
 
 > **For engineers:** CodeMirror is behind a small text-in/text-out wrapper.
@@ -401,7 +409,8 @@ inline scripts. See [Theme system](architecture.md#theme-system).
 Theme, TOC preference, last document, recent files/folders, reading positions,
 each recent folder's explorer expansion/selection/focus/scroll, and window bounds
 persist across restarts. The last document reopens at launch; a folder does not.
-Changing or closing the explorer never closes the independent document.
+Opening a folder closes the document only if it is outside the new folder;
+closing a folder closes it only if it is inside that folder.
 Edit-mode state and Back/Forward history do not persist; unsaved edits persist
 only in the recovery journal until they are restored or discarded.
 
@@ -432,6 +441,34 @@ Clear Recent Items ask first:
 Window size and position are kept, and files on disk are never touched. This
 replaces deleting app-data directories by hand, which also risks other apps'
 data.
+
+### Menus
+
+Items that don't apply right now are greyed out rather than hidden, so each
+menu keeps its shape and its shortcuts stay where you learned them.
+
+| Item | Available when |
+|---|---|
+| Open File…, Open Folder…, Open Recent, Theme, Maintenance | Always |
+| Save | The document has unsaved edits |
+| Save As…, Close File, Find in Document…, Edit Mode | A document is open |
+| Table of Contents | A Markdown document is open |
+| Close Folder, Folder Explorer | A folder is open |
+| Back, Forward | There is somewhere to go |
+| Undo, Redo, Cut, Paste | A text field has focus: the editor, Find, explorer search, or the filename field of an Open or Save dialog |
+| Copy, Select All | As above, or a document is open |
+| Clear Recent Items | Open Recent lists something |
+
+Check marks show Edit Mode, the TOC, the explorer panel and the theme. On
+macOS, closing the window hides it; until it is shown again, items that act on
+the document, folder or text are greyed out, and Open File…, Open Folder…, Open
+Recent and the Maintenance items that ask first bring it back. **About
+Markdown Viewer** in the app menu shows the version and, in brackets, the commit
+the app was built from, for example "Version 0.1.0 (a1b2c3d)".
+
+> **For engineers:** every item and its rules are declared once in
+> `app/src/app_menu.rs`; the frontend reports what is open through
+> `sync_shell`. See [Rust-owned menu state](architecture.md#rust-owned-menu-state).
 
 ## Architecture summary
 
@@ -505,7 +542,7 @@ Proposed shortcuts are tracked separately in
 |---|---|---|
 | Tauri and OS WebView | Native desktop integration without bundling another browser | Rendering must be validated on WKWebView and WebView2 |
 | Rust-owned filesystem commands | Filesystem access has a reviewable validation boundary | Frontend and backend IPC types must stay aligned |
-| Independent folder/document state | Browse elsewhere without discarding the document | Requests, watches, and restoration need separate session guards |
+| Separate folder/document state | Browse a folder without disturbing the document open from it | Requests, watches, and restoration need separate session guards; opening another folder closes a document outside it |
 | Local unified/Shiki/Mermaid pipeline | Rich output without a rendering service | Grammar/diagram bundles add size and rendering cost |
 | Lazy loading plus virtualized rows | Browse large trees without mounting every row | Enumeration still sorts an entire immediate directory; search is cancellable but not indexed |
 | Explicit saving with a recovery journal | No unexpected autosave; a crash during a save never leaves a half-written file, and unsaved edits survive a crash | Up to the last second of typing can be lost; the journal is an unencrypted copy of unsaved edits |
@@ -513,6 +550,7 @@ Proposed shortcuts are tracked separately in
 | One native Open Recent for files and folders | Reopen either from the same keyboard-accessible menu | Menu clicks carry ids, not grants, so ungranted entries still prompt |
 | Heading-anchored reading positions | Return to the same section even if images render at a different size | Positions are hints; edits above the heading move the restore point |
 | Bounded Maintenance actions | Reset one thing without deleting app folders by hand | Each action documents what it keeps (open work, window bounds, declines) |
+| Menu rules owned by Rust | Items grey out consistently, including while the window is hidden | The frontend must report every fact the rules read; a report missing a field is rejected |
 
 The extension registry supports future remark/rehype bundles and caches a frozen
 processor per enabled set. Its four slots are currently empty: adding a syntax

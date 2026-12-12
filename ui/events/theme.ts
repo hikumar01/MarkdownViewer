@@ -1,6 +1,3 @@
-export type ThemePreference = 'system' | 'light' | 'dark'
-export type Theme = 'default' | 'dark'
-
 // github-markdown-css ships separate light/dark stylesheets that always apply
 // (no media query), so we can drive them off our `html.dark` class instead of
 // the OS preference. Both are imported as inline strings at build time and
@@ -12,7 +9,8 @@ import lightCss from 'github-markdown-css/github-markdown-light.css?inline'
 import darkCss from 'github-markdown-css/github-markdown-dark.css?inline'
 import { getThemePreference, setThemePreference, hasThemePreference } from '../settings'
 
-export { getThemePreference } from '../settings'
+export type ThemePreference = 'system' | 'light' | 'dark'
+export type Theme = 'default' | 'dark'
 
 let markdownStyleEl: HTMLStyleElement | null = null
 

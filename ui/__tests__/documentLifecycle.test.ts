@@ -60,6 +60,13 @@ async function launch(
   return { core, events, dialog, settings }
 }
 
+type InvokeCalls = Array<{ cmd: string; args?: Record<string, unknown> }>
+
+// The last report sent to Rust, which enables and checks the menu items from it.
+function shellReport(calls: InvokeCalls): Record<string, unknown> | undefined {
+  return calls.filter(call => call.cmd === 'sync_shell').pop()?.args?.report as Record<string, unknown> | undefined
+}
+
 function readDocuments(cmd: string, args?: Record<string, unknown>): unknown {
   const path = String(args?.path)
   if (cmd === 'read_document') return path.endsWith('.md')
@@ -79,7 +86,7 @@ function measureContent(): HTMLElement {
 }
 
 describe('mixed document lifecycle', () => {
-  it('preserves text editing, saving, folder independence, and Markdown navigation', async () => {
+  it('preserves text editing, saving, a document kept open over an unrelated folder, and Markdown navigation', async () => {
     vi.resetModules()
     localStorage.clear()
     document.body.innerHTML = new DOMParser().parseFromString(HTML, 'text/html').body.innerHTML
@@ -104,8 +111,8 @@ describe('mixed document lifecycle', () => {
       if (cmd === 'save_file_dialog') return saveDestination
       if (cmd === 'write_document_as') return saveFailure
         ? Promise.reject(new Error('Disk full')) : { path: '/root/saved.txt', version: 'saved' }
-      if (cmd === 'open_folder_dialog') return '/root'
-      if (cmd === 'open_folder') return { id: 1, path: '/root', watchError: null }
+      if (cmd === 'open_folder_dialog') return '/other'
+      if (cmd === 'open_folder') return { id: 1, path: args?.path, watchError: null }
       if (cmd === 'list_directory') return { entries: [], nextOffset: null, watchError: null }
       if (cmd === 'classify_drop') {
         const path = (args?.paths as string[])[0]!
@@ -141,7 +148,7 @@ describe('mixed document lifecycle', () => {
     expect(document.getElementById('content')!.querySelector('b')).toBeNull()
     expect(content.scrollTop).toBe(0)
     expect(content.scrollLeft).toBe(0)
-    expect(core.__invokeCalls).toContainEqual({ cmd: 'sync_doc_menu', args: { hasFile: true, isMarkdown: false } })
+    expect(shellReport(core.__invokeCalls)).toMatchObject({ document: 'text', editMode: false })
 
     content.scrollTop = 320
     const watches = core.__invokeCalls.filter(call => call.cmd === 'watch_file').length
@@ -153,25 +160,30 @@ describe('mixed document lifecycle', () => {
     await vi.waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull())
     const view = EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-editor')!)!
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'edited plain text' } })
-    dialog.__setConfirmResult(false)
+    dialog.__setMessageResult('Cancel')
     events.__emit('open-file', '/root/next.md')
-    await vi.waitFor(() => expect(dialog.__getConfirmCalls().length).toBe(1))
+    await vi.waitFor(() => expect(savePrompts(dialog)).toHaveLength(1))
+    expect(savePrompts(dialog)[0]!.msg).toBe('Save your changes before opening another document?\n/root/notes.txt')
     expect(document.getElementById('app')!.classList.contains('text-document')).toBe(true)
 
     events.__emit('request-exit', null)
     events.__emit('request-exit', null)
-    await vi.waitFor(() => expect(dialog.__getConfirmCalls()).toHaveLength(2))
+    await vi.waitFor(() => expect(savePrompts(dialog)).toHaveLength(2))
+    expect(savePrompts(dialog)[1]!.msg).toBe('Save your changes before quitting?\n/root/notes.txt')
     expect(core.__invokeCalls.some(call => call.cmd === 'exit_application')).toBe(false)
 
+    // A folder the document is not in would close it; Cancel keeps it open.
     events.__emit('open-folder', null)
-    await vi.waitFor(() => expect(document.getElementById('app')!.classList.contains('has-folder')).toBe(true))
+    await vi.waitFor(() => expect(savePrompts(dialog)).toHaveLength(3))
+    expect(savePrompts(dialog)[2]!.msg).toBe('Save your changes before closing the document?\n/root/notes.txt')
+    expect(document.getElementById('app')!.classList.contains('has-folder')).toBe(true)
     events.__emit('close-folder', null)
     await vi.waitFor(() => expect(document.getElementById('app')!.classList.contains('has-folder')).toBe(false))
     expect(view.state.doc.toString()).toBe('edited plain text')
-    events.__emit('tauri://drag-drop', { paths: ['/root'], position: { x: 0, y: 0 } })
-    await vi.waitFor(() => expect(document.getElementById('app')!.classList.contains('has-folder')).toBe(true))
+    events.__emit('tauri://drag-drop', { paths: ['/other'], position: { x: 0, y: 0 } })
+    await vi.waitFor(() => expect(savePrompts(dialog)).toHaveLength(4))
+    expect(document.getElementById('app')!.classList.contains('has-folder')).toBe(true)
     expect(view.state.doc.toString()).toBe('edited plain text')
-    expect(dialog.__getConfirmCalls()).toHaveLength(2)
     events.__emit('close-folder', null)
     await vi.waitFor(() => expect(document.getElementById('app')!.classList.contains('has-folder')).toBe(false))
 
@@ -201,10 +213,10 @@ describe('mixed document lifecycle', () => {
     expect(view.state.doc.toString()).toBe('only remaining copy')
     expect(settings.getLastFile()).toBe('/root/saved.txt')
     expect(document.getElementById('app')!.classList.contains('has-file')).toBe(true)
-    dialog.__setConfirmResult(false)
-    const confirmations = dialog.__getConfirmCalls().length
+    dialog.__setMessageResult('Cancel')
+    const prompts = savePrompts(dialog).length
     events.__emit('request-exit', null)
-    await vi.waitFor(() => expect(dialog.__getConfirmCalls()).toHaveLength(confirmations + 1))
+    await vi.waitFor(() => expect(savePrompts(dialog)).toHaveLength(prompts + 1))
     expect(core.__invokeCalls.some(call => call.cmd === 'exit_application')).toBe(false)
 
     saveFailure = false
@@ -212,9 +224,10 @@ describe('mixed document lifecycle', () => {
     await vi.waitFor(() => expect(core.__invokeCalls).toContainEqual({
       cmd: 'write_document', args: { path: '/root/saved.txt', content: 'only remaining copy', expectedVersion: 'saved' },
     }))
-    await vi.waitFor(() => expect(core.__invokeCalls[core.__invokeCalls.length - 1]).toEqual({
-      cmd: 'sync_edit_menu', args: { editMode: true, dirty: false },
-    }))
+    // Quitting no longer asks, and Save greys out.
+    await vi.waitFor(() => expect(shellReport(core.__invokeCalls.slice(
+      core.__invokeCalls.map(call => call.cmd).lastIndexOf('write_document'),
+    ))).toMatchObject({ dirty: false, editMode: true }))
     view.contentDOM.blur()
     view.dispatch({ selection: { anchor: 5 } })
     view.scrollDOM.scrollTop = 600
@@ -339,7 +352,7 @@ describe('unsaved-edit recovery', () => {
     const view = EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-editor')!)!
     view.dispatch({ changes: { from: 0, insert: 'unsaved ' } })
     const exiting = core.__invokeCalls.length
-    dialog.__setConfirmResult(true)
+    dialog.__setMessageResult("Don't Save")
     events.__emit('request-exit', null)
     await vi.waitFor(() => expect(core.__invokeCalls.map(call => call.cmd)).toContain('exit_application'))
     expect(journalCommands(core.__invokeCalls.slice(exiting))).toEqual(['clear_recovery', 'exit_application'])
@@ -352,6 +365,256 @@ describe('unsaved-edit recovery', () => {
       if (cmd === 'get_pending_open') return null
     })
     expect(journalCommands(core.__invokeCalls)).toEqual(['read_recovery', 'clear_recovery'])
+  })
+})
+
+const classes = () => document.getElementById('app')!.classList
+const savePrompts = (dialog: typeof import('./stubs/tauri-dialog')) =>
+  dialog.__getMessageCalls().filter(call => (call.opts as { title?: string }).title === 'Unsaved Changes')
+const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+const editorText = () => EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-editor')!)!.state.doc.toString()
+
+// Opens `path`, after the folder /root if asked, with an unsaved edit if asked.
+async function openDocument(path: string, options: { folder?: boolean, edit?: boolean, impl?: InvokeImpl } = {}) {
+  const impl = options.impl ?? readDocuments
+  const launched = await launch((cmd, args) => cmd === 'open_folder_dialog' ? '/root' : impl(cmd, args))
+  if (options.folder) {
+    launched.events.__emit('open-folder', null)
+    await vi.waitFor(() => expect(classes().contains('has-folder')).toBe(true))
+  }
+  launched.events.__emit('open-file', path)
+  await vi.waitFor(() => expect(launched.settings.getLastFile()).toBe(path))
+  if (options.edit) {
+    launched.events.__emit('toggle-edit', null)
+    await vi.waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull())
+    const view = EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-editor')!)!
+    view.contentDOM.blur()
+    view.dispatch({ changes: { from: 0, insert: 'unsaved ' } })
+  }
+  return launched
+}
+
+describe('File → Close Folder', () => {
+  it('closes a document from the folder with it', async () => {
+    const { events, dialog, settings } = await openDocument('/root/guide.md', { folder: true })
+    events.__emit('close-folder', null)
+    await vi.waitFor(() => expect(classes().contains('has-folder')).toBe(false))
+    expect(classes().contains('has-file')).toBe(false)
+    expect(settings.getLastFile()).toBeNull()
+    expect(savePrompts(dialog)).toHaveLength(0)
+  })
+
+  it('leaves a document from elsewhere open, unsaved changes included', async () => {
+    const { events, dialog } = await openDocument('/outside/notes.txt', { folder: true, edit: true })
+    events.__emit('close-folder', null)
+    await vi.waitFor(() => expect(classes().contains('has-folder')).toBe(false))
+    expect(classes().contains('has-file')).toBe(true)
+    expect(editorText()).toBe('unsaved line one\nline two')
+    expect(savePrompts(dialog)).toHaveLength(0)
+  })
+
+  it('offers to save unsaved changes first, and keeps both open unless they are saved', async () => {
+    let saveFails = true
+    const { core, events, dialog } = await openDocument('/root/notes.txt', { folder: true, edit: true, impl: (cmd, args) => cmd === 'write_document'
+      ? (saveFails ? Promise.reject('Disk full') : 'v2') : readDocuments(cmd, args) })
+    const stillOpen = () => {
+      expect(classes().contains('has-folder')).toBe(true)
+      expect(classes().contains('has-file')).toBe(true)
+      expect(editorText()).toBe('unsaved line one\nline two')
+      expect(core.__invokeCalls.some(call => call.cmd === 'close_folder')).toBe(false)
+    }
+
+    // The explorer's close button asks the same way.
+    dialog.__setMessageResult('Cancel')
+    document.getElementById('explorer-close')!.click()
+    await vi.waitFor(() => expect(savePrompts(dialog)).toHaveLength(1))
+    expect(savePrompts(dialog)[0]!.msg).toContain('/root/notes.txt')
+    await settle()
+    stillOpen()
+
+    dialog.__setMessageResult('Save')
+    events.__emit('close-folder', null)
+    await vi.waitFor(() => expect(dialog.__getMessageCalls().some(call => call.msg.includes('Disk full'))).toBe(true))
+    await settle()
+    stillOpen()
+
+    saveFails = false
+    events.__emit('close-folder', null)
+    await vi.waitFor(() => expect(classes().contains('has-folder')).toBe(false))
+    expect(classes().contains('has-file')).toBe(false)
+    expect(core.__invokeCalls).toContainEqual({
+      cmd: 'write_document', args: { path: '/root/notes.txt', content: 'unsaved line one\nline two', expectedVersion: undefined },
+    })
+  })
+
+  it('drops unsaved changes the user chooses not to save', async () => {
+    const { core, events, dialog } = await openDocument('/root/notes.txt', { folder: true, edit: true })
+    dialog.__setMessageResult("Don't Save")
+    events.__emit('close-folder', null)
+    await vi.waitFor(() => expect(classes().contains('has-folder')).toBe(false))
+    expect(classes().contains('has-file')).toBe(false)
+    expect(core.__invokeCalls.some(call => call.cmd === 'write_document')).toBe(false)
+    // The next launch must not offer them back.
+    expect(core.__invokeCalls.map(call => call.cmd)).toContain('clear_recovery')
+  })
+})
+
+describe('opening another folder', () => {
+  const impl = (cmd: string, args?: Record<string, unknown>) => cmd === 'classify_drop'
+    ? { path: (args?.paths as string[])[0], kind: 'directory' } : readDocuments(cmd, args)
+  const dropFolder = (events: typeof import('./stubs/tauri-event'), path: string) =>
+    events.__emit('tauri://drag-drop', { paths: [path], position: { x: 0, y: 0 } })
+
+  it('closes a document that is not inside the dropped folder', async () => {
+    const { core, events, dialog, settings } = await openDocument('/root/guide.md', { folder: true, impl })
+    dropFolder(events, '/docs')
+    await vi.waitFor(() => expect(classes().contains('has-file')).toBe(false))
+    expect(core.__invokeCalls).toContainEqual({ cmd: 'open_folder', args: { path: '/docs' } })
+    expect(classes().contains('has-folder')).toBe(true)
+    expect(settings.getLastFile()).toBeNull()
+    expect(savePrompts(dialog)).toHaveLength(0)
+  })
+
+  it('keeps a document that is inside the new folder', async () => {
+    const { core, events, settings } = await openDocument('/docs/guide.md', { impl })
+    dropFolder(events, '/docs')
+    await vi.waitFor(() => expect(core.__invokeCalls).toContainEqual({ cmd: 'open_folder', args: { path: '/docs' } }))
+    await vi.waitFor(() => expect(classes().contains('has-folder')).toBe(true))
+    await settle()
+    expect(classes().contains('has-file')).toBe(true)
+    expect(settings.getLastFile()).toBe('/docs/guide.md')
+  })
+
+  it('offers to save unsaved changes, and drops them only if asked to', async () => {
+    const { core, events, dialog } = await openDocument('/outside/notes.txt', { edit: true, impl })
+    dialog.__setMessageResult('Cancel')
+    events.__emit('open-folder', null)
+    await vi.waitFor(() => expect(savePrompts(dialog)).toHaveLength(1))
+    expect(savePrompts(dialog)[0]!.msg).toBe('Save your changes before closing the document?\n/outside/notes.txt')
+    await settle()
+    expect(classes().contains('has-folder')).toBe(true)
+    expect(editorText()).toBe('unsaved line one\nline two')
+
+    dialog.__setMessageResult("Don't Save")
+    events.__emit('open-recent-folder', '/docs')
+    await vi.waitFor(() => expect(classes().contains('has-file')).toBe(false))
+    expect(savePrompts(dialog)).toHaveLength(2)
+    expect(core.__invokeCalls.some(call => call.cmd === 'write_document')).toBe(false)
+    expect(core.__invokeCalls.map(call => call.cmd)).toContain('clear_recovery')
+  })
+
+  it('keeps the document when the folder does not open', async () => {
+    const { events, dialog, settings } = await openDocument('/outside/notes.txt', {
+      impl: (cmd, args) => cmd === 'open_folder' ? Promise.reject('Folder not found') : impl(cmd, args),
+    })
+    dropFolder(events, '/missing')
+    await vi.waitFor(() => expect(dialog.__getMessageCalls().some(call => call.msg.includes('Folder not found'))).toBe(true))
+    expect(classes().contains('has-folder')).toBe(false)
+    expect(classes().contains('has-file')).toBe(true)
+    expect(settings.getLastFile()).toBe('/outside/notes.txt')
+  })
+})
+
+describe('File → Close File', () => {
+  it('closes a document without unsaved changes without asking', async () => {
+    const { events, dialog } = await openDocument('/root/notes.txt')
+    events.__emit('close-file', null)
+    await vi.waitFor(() => expect(classes().contains('has-file')).toBe(false))
+    expect(savePrompts(dialog)).toHaveLength(0)
+    expect(dialog.__getConfirmCalls()).toHaveLength(0)
+  })
+
+  it('offers to save unsaved changes, and keeps the document open unless they are saved', async () => {
+    let saveFails = true
+    const { core, events, dialog } = await openDocument('/root/notes.txt', { edit: true, impl: (cmd, args) => cmd === 'write_document'
+      ? (saveFails ? Promise.reject('Disk full') : 'v2') : readDocuments(cmd, args) })
+    const stillOpen = () => {
+      expect(classes().contains('has-file')).toBe(true)
+      expect(editorText()).toBe('unsaved line one\nline two')
+    }
+
+    dialog.__setMessageResult('Cancel')
+    events.__emit('close-file', null)
+    await vi.waitFor(() => expect(savePrompts(dialog)).toHaveLength(1))
+    expect(savePrompts(dialog)[0]!.msg).toBe('Save your changes before closing?\n/root/notes.txt')
+    await settle()
+    stillOpen()
+
+    dialog.__setMessageResult('Save')
+    events.__emit('close-file', null)
+    await vi.waitFor(() => expect(dialog.__getMessageCalls().some(call => call.msg.includes('Disk full'))).toBe(true))
+    await settle()
+    stillOpen()
+
+    saveFails = false
+    events.__emit('close-file', null)
+    await vi.waitFor(() => expect(classes().contains('has-file')).toBe(false))
+    expect(core.__invokeCalls).toContainEqual({
+      cmd: 'write_document', args: { path: '/root/notes.txt', content: 'unsaved line one\nline two', expectedVersion: undefined },
+    })
+  })
+
+  it('drops unsaved changes the user chooses not to save', async () => {
+    const { core, events, dialog } = await openDocument('/root/notes.txt', { edit: true })
+    dialog.__setMessageResult("Don't Save")
+    events.__emit('close-file', null)
+    await vi.waitFor(() => expect(classes().contains('has-file')).toBe(false))
+    expect(core.__invokeCalls.some(call => call.cmd === 'write_document')).toBe(false)
+    expect(core.__invokeCalls.map(call => call.cmd)).toContain('clear_recovery')
+    // Rust greys out the document commands and no longer asks before quitting.
+    expect(shellReport(core.__invokeCalls)).toMatchObject({ document: null, dirty: false, editMode: false })
+  })
+})
+
+describe('leaving a document with unsaved changes', () => {
+  it('saves first when asked, then opens the other document', async () => {
+    const { core, events, dialog, settings } = await openDocument('/root/notes.txt', { edit: true, impl: (cmd, args) =>
+      cmd === 'write_document' ? 'v2' : readDocuments(cmd, args) })
+    dialog.__setMessageResult('Save')
+    events.__emit('open-file', '/root/guide.md')
+    await vi.waitFor(() => expect(settings.getLastFile()).toBe('/root/guide.md'))
+    const calls = core.__invokeCalls.map(call => `${call.cmd} ${String(call.args?.path)}`)
+    expect(calls.indexOf('write_document /root/notes.txt')).toBeGreaterThan(-1)
+    expect(calls.indexOf('write_document /root/notes.txt')).toBeLessThan(calls.indexOf('read_document /root/guide.md'))
+    expect(savePrompts(dialog)).toHaveLength(1)
+  })
+
+  it('asks before going back, and goes back only once the changes are saved or dropped', async () => {
+    const { events, dialog, settings } = await openDocument('/root/notes.txt')
+    events.__emit('open-file', '/root/guide.md')
+    await vi.waitFor(() => expect(settings.getLastFile()).toBe('/root/guide.md'))
+    events.__emit('toggle-edit', null)
+    await vi.waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull())
+    EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-editor')!)!.dispatch({ changes: { from: 0, insert: 'unsaved ' } })
+
+    dialog.__setMessageResult('Cancel')
+    events.__emit('nav-back', null)
+    await vi.waitFor(() => expect(savePrompts(dialog)).toHaveLength(1))
+    expect(savePrompts(dialog)[0]!.msg).toBe('Save your changes before going back?\n/root/guide.md')
+    await settle()
+    expect(settings.getLastFile()).toBe('/root/guide.md')
+
+    dialog.__setMessageResult("Don't Save")
+    events.__emit('nav-back', null)
+    await vi.waitFor(() => expect(settings.getLastFile()).toBe('/root/notes.txt'))
+  })
+
+  it('saves before quitting when asked, and keeps running if the save fails', async () => {
+    let saveFails = true
+    const { core, events, dialog } = await openDocument('/root/notes.txt', { edit: true, impl: (cmd, args) => cmd === 'write_document'
+      ? (saveFails ? Promise.reject('Disk full') : 'v2') : readDocuments(cmd, args) })
+    const exited = () => core.__invokeCalls.some(call => call.cmd === 'exit_application')
+    dialog.__setMessageResult('Save')
+    events.__emit('request-exit', null)
+    await vi.waitFor(() => expect(dialog.__getMessageCalls().some(call => call.msg.includes('Disk full'))).toBe(true))
+    await settle()
+    expect(exited()).toBe(false)
+
+    saveFails = false
+    events.__emit('request-exit', null)
+    await vi.waitFor(() => expect(exited()).toBe(true))
+    expect(core.__invokeCalls.filter(call => call.cmd === 'write_document')).toHaveLength(2)
+    expect(savePrompts(dialog).map(call => call.msg)).toEqual(Array(2).fill('Save your changes before quitting?\n/root/notes.txt'))
   })
 })
 
@@ -408,12 +671,39 @@ describe('reading positions', () => {
     events.__emit('clear-recent', null)
     expect(settings.getDocumentPosition('/docs/guide.md')).toBeNull()
     expect(settings.getRecentFiles()).toEqual([])
+    // Rust greys out Clear Recent Items from the emptied list.
     expect(core.__invokeCalls[core.__invokeCalls.length - 1]).toEqual({ cmd: 'sync_recent_menu', args: { files: [], folders: [] } })
   })
 })
 
+describe('View → Theme', () => {
+  it('applies the chosen theme and reports it for the check mark', async () => {
+    const { core, events } = await launch(readDocuments)
+    expect(shellReport(core.__invokeCalls)).toMatchObject({ theme: 'system' })
+    events.__emit('theme-set', 'dark')
+    expect(document.documentElement.classList.contains('dark')).toBe(true)
+    expect(localStorage.getItem('theme')).toBe('dark')
+    expect(shellReport(core.__invokeCalls)).toMatchObject({ theme: 'dark' })
+  })
+})
+
+describe('View → Folder Explorer', () => {
+  it('reports whether the panel is showing, apart from whether a folder is open', async () => {
+    const { core, events } = await openDocument('/root/guide.md', { folder: true })
+    const folderFacts = () => {
+      const report = shellReport(core.__invokeCalls)
+      return { hasFolder: report?.hasFolder, explorerShown: report?.explorerShown }
+    }
+    expect(folderFacts()).toEqual({ hasFolder: true, explorerShown: true })
+    events.__emit('explorer-toggle', null)
+    expect(folderFacts()).toEqual({ hasFolder: true, explorerShown: false })
+    events.__emit('close-folder', null)
+    await vi.waitFor(() => expect(folderFacts()).toEqual({ hasFolder: false, explorerShown: false }))
+  })
+})
+
 describe('File → Open Recent and Maintenance', () => {
-  it('opens recent folders through the access check and keeps the open document', async () => {
+  it('opens recent folders through the access check and keeps a document inside them open', async () => {
     const { core, events, settings } = await launch(readDocuments)
     events.__emit('open-file', '/docs/guide.md')
     await vi.waitFor(() => expect(settings.getLastFile()).toBe('/docs/guide.md'))
@@ -431,11 +721,11 @@ describe('File → Open Recent and Maintenance', () => {
     events.__emit('reset-preferences', null)
     await vi.waitFor(() => expect(dialog.__getConfirmCalls()).toHaveLength(1))
     expect(localStorage.getItem('theme')).toBe('dark')
+    expect(shellReport(core.__invokeCalls)).toMatchObject({ tocVisible: false, theme: 'dark' })
 
     dialog.__setConfirmResult(true)
     events.__emit('reset-preferences', null)
-    await vi.waitFor(() => expect(core.__invokeCalls).toContainEqual({ cmd: 'sync_toc_menu', args: { visible: true } }))
-    expect(core.__invokeCalls).toContainEqual({ cmd: 'sync_theme_menu', args: { preference: 'system' } })
+    await vi.waitFor(() => expect(shellReport(core.__invokeCalls)).toMatchObject({ tocVisible: true, theme: 'system' }))
     expect(localStorage.getItem('theme')).toBe('system')
     expect(localStorage.getItem('toc')).toBeNull()
   })

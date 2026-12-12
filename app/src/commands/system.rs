@@ -20,9 +20,14 @@ pub fn forget_access_grants(
     access.forget_grants(&keep);
 }
 
+/// Quits after the user chose to discard unsaved changes, so the quit guard
+/// in main.rs no longer asks.
 #[tauri::command]
-pub fn exit_application(app: tauri::AppHandle, state: tauri::State<'_, crate::UnsavedChanges>) {
-    state.0.store(false, std::sync::atomic::Ordering::SeqCst);
+pub fn exit_application(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::app_menu::ShellState>,
+) {
+    state.discard_unsaved_changes();
     app.exit(0);
 }
 
@@ -47,7 +52,7 @@ pub fn set_window_title(window: tauri::WebviewWindow, filename: String) -> Resul
 ///     it accepts, including file://, mailto:, and other registered handlers,
 ///   - reject credentials in the authority (`user:pass@host`), which can be
 ///     used to spoof the destination host.
-pub(crate) fn validate_external_url(url: &str) -> Result<(), String> {
+fn validate_external_url(url: &str) -> Result<(), String> {
     if url.len() > 2048 {
         return Err("URL too long".to_string());
     }

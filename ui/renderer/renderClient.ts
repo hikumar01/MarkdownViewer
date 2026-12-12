@@ -37,9 +37,12 @@ function getWorker(): Worker | null {
       if (error !== undefined) entry.reject(new Error(error))
       else entry.resolve(html ?? '')
     }
-    w.onerror = (): void => {
+    w.onerror = (ev: ErrorEvent): void => {
       // The worker died — abandon it, fail in-flight requests, and let future
-      // calls fall back to synchronous rendering.
+      // calls fall back to synchronous rendering. Rendering recovers, so log the
+      // cause instead of letting it reach the global Unexpected Error report.
+      ev.preventDefault()
+      console.error('[render] Worker failed; rendering on the main thread:', ev.message)
       workerUnavailable = true
       worker = null
       rejectAll(new Error('render worker error'))

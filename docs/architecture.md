@@ -59,9 +59,9 @@ flowchart TB
         View --> Worker
     end
     subgraph Backend["Rust and Tauri"]
-        Shell["main.rs: plugins, menus, launch routing, navigation guard"]
+        Shell["main.rs and app_menu.rs: plugins, menu bar, launch routing, navigation guard"]
         Access["access.rs: access grants and native confirmation"]
-        Documents["commands/document.rs and recovery.rs: typed document I/O, unsaved-edit journal"]
+        Documents["commands/document.rs, recovery.rs and disk.rs: typed document I/O, atomic saves, unsaved-edit journal"]
         Folders["commands/folder.rs: listings, search, root checks"]
         Watch["commands/file.rs: active-document watcher"]
         System["commands/system.rs and menu.rs"]
@@ -89,7 +89,7 @@ Windows. Node.js/pnpm/Python are development tools.
 
 | Path | Responsibility |
 |---|---|
-| `index.html` | App shell, search/explorer/editor/view containers, hashed startup theme script |
+| `index.html` | App shell, search/explorer/editor/view containers, hashed startup theme script, app stylesheet link |
 | `ui/main.ts` | Bootstrap, shared open/reload/edit/save lifecycle, dirty guards, history/menu coordination |
 | `ui/appState.ts` | Active path/kind, baseline source, dirty/edit state, history, reload suppression |
 | `ui/document.ts` | Document IPC types, access-decline detection and literal plain-text view |
@@ -100,6 +100,7 @@ Windows. Node.js/pnpm/Python are development tools.
 | `ui/dom.ts`, `ui/debounce.ts` | Shared DOM/layout toggles and cancellable debounce |
 | `ui/errors.ts` | Last-resort logging and reporting of errors no local handler caught |
 | `ui/recovery.ts` | Recovery journal of unsaved edits: writes at most once a second, deletes in call order |
+| `ui/shellReport.ts` | Reports what is open (document, folder, edit state, theme, text-field focus) to Rust through `sync_shell`, only when it changes |
 | `ui/editor/editor.ts` | CodeMirror wrapper; configurable language/theme, text search |
 | `ui/preview.ts` | Shared rendered-preview lifecycle and stale-result guard |
 | `ui/renderer/` | Worker/client, unified pipeline, bundles, sanitizers, Mermaid, path resolution, code-copy helpers |
@@ -112,16 +113,18 @@ Windows. Node.js/pnpm/Python are development tools.
 | `ui/events/storage.ts` | Best-effort low-level localStorage access, consumed through `settings.ts` |
 | `ui/styles/app.css` | Layout, responsive explorer, prose/editor/diagram states, themes |
 | `ui/__tests__/` | Vitest suites and Tauri stubs |
-| `app/src/main.rs` | Native app, state registration, command list, menus, launch/deep-link routing, navigation guard, native drag recording |
+| `app/src/main.rs` | Native app, state registration, command list, menu wiring, launch/deep-link routing, navigation guard, native drag recording |
+| `app/src/app_menu.rs` | The menu bar in one table: each item's enabled/checked rule, platform layout, click dispatch and the About commit |
 | `app/src/access.rs` | Access grants: persisted document/folder grants, session scope, native confirmation, Save As target, drag paths |
 | `app/src/commands/document.rs` | Shared Markdown/text classification, authorized bounded reads, Save/Save As |
 | `app/src/commands/recovery.rs` | The unsaved-edits journal file in the app data directory |
+| `app/src/disk.rs` | Disk helpers shared by documents and recovery: the 50 MB `MAX_BYTES` limit, `blocking` (off-runtime file work), atomic `replace_file` |
 | `app/src/commands/folder.rs` | Root/session state, lazy listings, recursive search, symlink checks, drop classification |
 | `app/src/commands/file.rs` | Active-document watching for granted documents |
-| `app/src/commands/menu.rs` | Capability-sensitive native menus and the File → Open Recent submenu (files and folders) |
+| `app/src/commands/menu.rs` | `sync_shell` (stores the report and re-applies the menu rules) and the File → Open Recent submenu (files and folders) |
 | `app/src/commands/system.rs` | Native dialogs (which create grants), title, external URL validation, pending-open handoff, forgetting grants |
 | `app/src/protocol.rs` | Image-only `markdownviewer://localhost` handler scoped to the current document's directory |
-| `app/build.rs`, `app/icons/icon.svg` | Generate platform icons and invoke Tauri build support |
+| `app/build.rs`, `app/icons/icon.svg` | Generate platform icons, embed the short git commit shown in About, invoke Tauri build support |
 | `app/tauri.conf.json`, `app/capabilities/` | Packaging, custom scheme, window, CSP, plugin permissions |
 | `setup.py`, `tests/test_setup.py` | Onboarding checks/preparation and mocked setup regressions |
 | `vite.config.ts`, `vitest.config.ts`, `tsconfig.json` | Frontend build, test environments/stubs, strict TypeScript |
@@ -147,6 +150,7 @@ source. PNG/ICO/ICNS icons are generated from the committed SVG.
 | Native dispatch | Async menu reconstruction and dialogs | [Async menu commands](#async-menu-commands) |
 | Recents and resets | Files and folders in one File → Open Recent; bounded Maintenance actions instead of deleting app data | [Native Open Recent and Maintenance menus](#native-open-recent-and-maintenance-menus) |
 | Reading positions | Per-document hint anchored to a heading in the preview, character offsets in the editor | [Heading-anchored reading positions](#heading-anchored-reading-positions) |
+| Unsaved edits | Leaving a dirty document asks Save, Don't Save or Cancel; Close Folder closes a document inside it | [Save, Don't Save or Cancel](#save-dont-save-or-cancel-before-leaving-unsaved-edits) |
 
 ## Document lifecycle
 
@@ -158,7 +162,7 @@ sequenceDiagram
     participant Render as preview or literal text
     participant State as AppState and settings
     User->>UI: Open file / select explorer entry
-    UI->>User: Confirm discard if dirty
+    UI->>User: If unsaved, ask Save, Don't Save or Cancel
     UI->>Rust: read_document(path, optional folderId)
     Rust->>Rust: Resolve and check folder session or access grant
     opt Unfamiliar standalone path
@@ -173,8 +177,13 @@ sequenceDiagram
     UI->>State: Update recents, history, title and menus
 ```
 
-Folder selection is not document selection. Root state and document state are
-independent; opening, replacing, or closing a folder does not discard the editor.
+Folder selection is not document selection; root and document state are kept
+separately. Opening a folder (picker, drop or Open Recent) keeps a document
+inside it. A document outside it closes after the Unsaved Changes prompt;
+Cancel or a failed save keeps it open beside the new folder, and a folder that
+fails to open changes nothing. File → Close Folder and the explorer's close button also close the document when
+`explorer.contains` reports it is inside the folder, after the Unsaved Changes
+prompt below; Cancel or a failed save keeps both open.
 Standalone documents need not be inside the open folder.
 
 ### Types and content policy
@@ -231,10 +240,21 @@ confirmed replacing its destination.
 
 When a dirty file disappears, the frontend offers Save As. Canceling that picker
 or encountering a write error retains the in-memory document; only explicit
-discard closes it. Native exit requests also use the dirty-state confirmation.
-Rust mirrors dirty state through `sync_edit_menu`; a confirmed `request-exit`
-invokes `exit_application`. On macOS, closing the native window hides it rather
-than quitting, preserving the session. Forced termination cannot be intercepted.
+discard closes it.
+
+Leaving unsaved edits — Close File, Close Folder for a document inside it,
+opening another document, Back/Forward and native exit — goes through
+`confirmSaveIfDirty`: **Unsaved Changes** with Save, Don't Save or Cancel. Save
+runs the normal save, File Changed on Disk included, and continues only if the
+document is clean afterwards. Don't Save drops the edits; the recovery journal
+is deleted when the next document loads, the welcome view shows or the app
+exits. Leaving Edit Mode keeps a Discard/Keep Editing prompt because the
+document stays open. See
+[Save, Don't Save or Cancel](#save-dont-save-or-cancel-before-leaving-unsaved-edits).
+The `sync_shell` report carries `dirty`, which Rust's quit guard reads; a
+confirmed `request-exit` invokes `exit_application`. On macOS, closing the native window hides it rather
+than quitting, preserving the session; `RunEvent::Reopen` (a Dock-icon click)
+shows it again. Forced termination cannot be intercepted.
 
 The watcher suppression interval is one second after an own save. A change
 another program makes in that second is not reloaded, but the version check
@@ -390,6 +410,13 @@ The unified/Shiki work runs in a module worker. `renderClient.ts` correlates
 requests and falls back to in-thread rendering when workers are unavailable or
 fail. Mermaid and DOM-dependent enhancements run on the UI thread after layout.
 The fallback preserves functionality but can block the UI for large input.
+
+The worker has no DOM, so nothing it imports may touch `document` or `window`.
+`vite.config.ts` puts the `worker` export condition before `browser`: the
+browser build of `decode-named-character-reference` (used by the Markdown
+parser) calls `document.createElement` when it loads, which killed the worker
+and surfaced as an Unexpected Error ("Can't find variable: document"). Worker
+builds also run in the window.
 
 Processors are frozen and cached per canonical enabled-bundle set. Per-render
 base path travels through VFile data, not mutable plugin options. Shiki grammars,
@@ -801,8 +828,10 @@ can deadlock.
 
 **Decision.** Keep menu reconstruction such as `sync_recent_menu` async; native
 picker commands and the `access::confirm` prompt use async dispatch/channel
-handoff as well. Existing small
-enable/check/title commands remain simple where supported by the API.
+handoff as well. `sync_shell` stays synchronous, so Tauri runs it on the main
+thread, where menu items must be changed; an async command that changes a
+menu fact, such as `sync_recent_menu`, re-applies the rules through
+`run_on_main_thread`.
 
 **Rationale.** Avoid blocking the thread required to complete the operation.
 The underlying dispatch behavior, not an arbitrary number of menu calls,
@@ -864,6 +893,66 @@ window was rejected as heavier than four menu items.
 - Close File and Close Folder sit together at the end of the File menu's main
   group, so both close actions are found in one place.
 
+### Rust-owned menu state
+
+**Date:** 2026-12-12 · **Status:** Accepted; supersedes the per-area menu sync
+commands
+
+**Context.** Each part of the frontend enabled and checked its own menu items
+through a separate command (`sync_nav_menu`, `sync_doc_menu`,
+`sync_folder_menu`, `sync_edit_menu`, `sync_theme_menu`, `sync_toc_menu`).
+The rules were spread across TypeScript and Rust, so a new condition was easy
+to miss: Undo, Cut, Copy and Paste stayed enabled with nothing open, and on
+macOS document commands stayed enabled after the window was closed (hidden).
+
+**Decision.** `app/src/app_menu.rs` declares every app-defined item once as a
+`Spec`: id, label, shortcut, click action and `enabled`/`checked` rules over
+`Facts`. `layout` places the specs for each platform. The facts are the
+frontend's `ShellReport`, which `ui/shellReport.ts` sends whole through
+`sync_shell` when it changes, plus what only Rust knows: whether the window is
+shown and focused, and whether Open Recent has items. `apply` re-evaluates
+every rule after a report, a window focus or visibility change, a menu click
+and an Open Recent rebuild. Items that don't apply are disabled, never hidden.
+
+**Rationale and alternatives.**
+
+- Disabling rather than hiding keeps each menu's shape and its shortcuts
+  discoverable, as the macOS and Windows guidelines ask. A disabled item's
+  shortcut does not fire either, so hiding would gain nothing.
+- Undo, Redo, Cut, Copy, Paste and Select All must be muda's predefined items
+  to reach the webview's text fields on macOS, and those cannot be disabled.
+  `apply` swaps a predefined item for an identical-looking plain item while
+  its rule is false, and back.
+- Text commands are enabled while a text field has focus (`typing`: the
+  editor, Find or explorer search) or the window is not focused, so the
+  filename field of a native Open or Save dialog keeps Cmd/Ctrl+C and V. Copy
+  and Select All are also enabled while a document is open.
+- Keeping the rules in TypeScript, with Rust only setting items, was rejected:
+  only Rust knows window visibility and focus, and the quit guard needs `dirty`
+  in Rust anyway.
+- The report is strict: every field is required, unknown fields are rejected,
+  and both test suites parse the same `ui/__tests__/fixtures/shell-report.json`,
+  so the two sides cannot drift apart silently.
+
+**Consequences.**
+
+- To add an item, declare its `Spec` and place it in `layout`; clippy rejects
+  an unplaced spec as dead code. A new frontend fact goes in `ShellReport`,
+  `ui/shellReport.ts` and the fixture.
+- With the window hidden or minimized, document, folder, navigation and text
+  commands are disabled. Open File, Open Folder, Open Recent, Theme and
+  Maintenance stay enabled; those that open something or ask first show the
+  window.
+- Choosing a theme briefly re-applies the old check mark until the frontend
+  reports the new theme.
+- The swap of predefined items, focus changes and the hidden-window rules need
+  the native app; they are [native acceptance](release-checklist.md#5-native-acceptance-matrix)
+  rows.
+- About (macOS only) shows `Version <version> (<commit>)`. `app/build.rs`
+  embeds `git rev-parse --short=7 HEAD` as `MARKDOWNVIEWER_COMMIT`; the commit
+  is not the bundle version, because `CFBundleVersion` may hold only digits and
+  dots. A build outside a git checkout shows the version twice.
+
 ### Heading-anchored reading positions
 
 **Date:** 2026-12-11 · **Status:** Accepted
@@ -888,6 +977,31 @@ covered by the guarded `settings.ts` store, and need no file access.
 **Consequences.** Positions are hints: a renamed heading or edits above it move
 the restore point, and values are clamped to the current document. They are
 path-based and unencrypted, and Clear Recent Items removes them.
+
+### Save, Don't Save or Cancel before leaving unsaved edits
+
+**Date:** 2026-12-11 · **Status:** Accepted; supersedes the Discard/Cancel
+confirmation
+
+**Context.** Closing the document, opening another, Back/Forward and quitting
+with unsaved edits asked only "Discard them?" (Discard or Cancel); keeping the
+edits meant cancelling, saving and repeating the action. Close Folder left a
+document from that folder open after its folder was gone.
+
+**Decision.** Ask **Unsaved Changes** with Save, Don't Save and Cancel, the
+desktop convention. Save runs the normal save and continues only if the
+document is clean afterwards. Close Folder closes the open document when it is
+inside the folder; a document opened from elsewhere stays open. Leaving Edit
+Mode keeps Discard/Keep Editing, since the document stays open.
+
+**Rationale and alternatives.** Saving automatically on leave was rejected: the
+app writes only when asked ([Editor and split view](#editor-and-split-view)).
+Keeping Discard/Cancel was rejected as an extra round trip for the common case.
+
+**Consequences.** A failed save, or Cancel in File Changed on Disk, cancels the
+action. The prompt uses the dialog plugin's `message` with three labelled
+buttons, which reports the chosen label; tests stub that label. A dropped file
+still asks "Open Dropped File?" before this prompt.
 
 ## Runtime surface and capabilities
 
@@ -982,11 +1096,7 @@ Frontend interfaces and serialized Rust structs must stay aligned.
 | `open_folder_dialog` | optional `startDir` | Canonical picked directory (granted) or null |
 | `save_file_dialog` | optional `startDir`, `defaultName`, `kind` | Chosen destination or null; recorded as the next Save As target, and write validation still follows |
 | `set_window_title` | `filename` | Set filename/dirty title, or application title when empty |
-| `sync_nav_menu` | `canBack`, `canForward` | Update Back/Forward enablement |
-| `sync_doc_menu` | `hasFile`, optional `isMarkdown` | Document actions; TOC enabled for Markdown only |
-| `sync_folder_menu` | `hasFolder` | Close Folder / Explorer action enablement |
-| `sync_edit_menu` | `editMode`, `dirty` | Edit checkmark, Save enablement, native dirty mirror |
-| `sync_theme_menu` / `sync_toc_menu` | `preference` / `visible` | Persisted UI state reflected in menu checkmarks |
+| `sync_shell` | `report`: `document` (`markdown`, `text` or null), `dirty`, `editMode`, `canBack`, `canForward`, `hasFolder`, `explorerShown`, `tocVisible`, `theme`, `typing` | Store the facts and re-apply every [menu rule](#rust-owned-menu-state); `dirty` also guards native quit. A missing or unknown field is an error |
 | `sync_recent_menu` | `files`, `folders` | Async File → Open Recent rebuild from the stored lists (ten files, five folders, open items included); more than 100 paths is an error |
 | `forget_access_grants` | `keepDocument` | Forget persisted grants except the open folder and, when `keepDocument`, the current document; session denials are kept. Can only remove access |
 | `get_pending_open` | — | Take-once cold-launch path or null |
@@ -1008,8 +1118,10 @@ kind when opening.
 |---|---|---|
 | `open-file` | document path | Native/CLI/confirmed deep-link open (already granted); use shared dirty guard |
 | `menu-open-file` | — | Frontend supplies current/last location to native picker |
-| `open-folder`, `close-folder`, `explorer-toggle` | — | Independent browsing actions |
-| `close-file` | — | Guarded document close |
+| `open-folder` | — | Pick a folder; a document outside it then closes after the Unsaved Changes prompt |
+| `explorer-toggle` | — | Show or hide the explorer panel |
+| `close-folder` | — | Close the folder, and the document if it is inside it, after the Unsaved Changes prompt |
+| `close-file` | — | Close the document after the Unsaved Changes prompt |
 | `menu-save`, `menu-save-as`, `toggle-edit` | — | Shared document editing actions |
 | `file-changed`, `file-deleted` | watched canonical path | Ignore if it is not the active document |
 | `folder-changed`, `folder-watch-error` | session ID | Refresh/report only for the current root |
@@ -1019,7 +1131,7 @@ kind when opening.
 | `open-recent-folder` | folder path | `open_folder`, which asks first if the folder is not granted |
 | `clear-recent` | — | Clear recent files, recent folders and reading positions; rebuild the menu |
 | `reset-preferences`, `forget-grants`, `reset-app-data` | — | [Maintenance](#maintenance) actions; the frontend confirms first |
-| `request-exit` | — | Resolve dirty-state confirmation before native exit |
+| `request-exit` | — | Unsaved Changes prompt before native exit |
 
 Native drag events are consumed separately by `events/drag.ts`; metadata
 classification is not an extension-only filename guess. Rust records the same
@@ -1347,7 +1459,7 @@ Report remaining hardening separately from implemented guarantees.
 | Rust `FolderState` | Root, session ID, directory watcher, search cancellation token |
 | Rust `WatcherState` | One active-document watcher |
 | Rust `AccessState` | Persisted document/folder grants; session image scope, read sequence, Save As target, drag paths, denials and prompt guard |
-| Rust `UnsavedChanges` | Dirty-state mirror used to intercept ordinary native exit |
+| Rust `ShellState` | Last `sync_shell` report (its `dirty` intercepts ordinary native exit) and the built menu items |
 | Rust `PendingOpen` | Take-once cold-launch file path |
 | Rust `RecentPaths` | Paths behind the Open Recent items (files, folders), generation counter and rebuild lock |
 | `settings.ts` | Guarded best-effort localStorage |
@@ -1417,14 +1529,22 @@ flowchart LR
 ```
 
 `theme.ts` owns preference/effective-theme handling through `settings.ts`.
-System changes are ignored for pinned Light/Dark choices. Startup and menu
-actions synchronize native checkmarks with the stored preference.
+System changes are ignored for pinned Light/Dark choices. The preference is
+part of the `sync_shell` report, which sets the View → Theme check mark at
+startup and after every change.
 
 The synchronous theme bootstrap in `index.html` reads `theme` before paint and
 adds `html.dark` when needed. Its exact source is allowed by a CSP SHA-256 hash;
 changing the script requires updating that hash. Storage failure must not stop
 startup. This minimizes theme flash; do not turn it into an unconditional
 zero-flicker performance claim.
+
+`ui/styles/app.css` is linked from the `index.html` head rather than imported
+by `main.ts`. A linked stylesheet blocks the first paint until it loads, so the
+first frame is the styled shell in the right theme. Imported CSS arrives only
+with the script graph, which during `pnpm dev` left the window blank for
+seconds. The window still opens immediately, and before the WebView's first
+paint the platform's default (white) background can show briefly.
 
 Shiki palettes are already in the generated code markup and switch through
 CSS custom properties. Mermaid colors are baked into SVG, so diagrams render
@@ -1438,8 +1558,7 @@ app tokens and its syntax theme is reconfigured separately.
 new interactive opens truncate the forward branch. Closing resets the stack.
 The stack is not persisted across restarts.
 
-`sync_nav_menu` updates native enablement. Menu helpers walk submenu children
-rather than assuming every nested item can be found with root `menu.get()`.
+`canBack` and `canForward` in the `sync_shell` report enable Back and Forward.
 Open failures are handled without committing a new active document; history
 cursor/error behavior should be covered when extending navigation.
 
@@ -1466,7 +1585,8 @@ The active entry is kept in view inside the panel.
 `toggleToc` persists open/closed state; `.toc-visible` and `#app.toc-open`
 coordinate visibility/layout. `clearToc` hides/empties it on document close;
 plain text disables the menu action. Responsive CSS can suppress the panel
-without rewriting the saved preference. `sync_toc_menu` updates the checkmark.
+without rewriting the saved preference. `tocVisible` in the `sync_shell`
+report sets the check mark.
 
 ## In-document search
 
@@ -1515,7 +1635,8 @@ decision for why folders share this submenu.
 `sync_recent_menu` asynchronously finds the submenu, removes a bounded number of
 old items, and appends the files then the folders. When both lists are
 non-empty each has a disabled *Files*/*Folders* heading; an empty menu shows a
-disabled *No Recent Items*. Clear Recent Items always comes last. Labels are the
+disabled *No Recent Items*. Clear Recent Items always comes last and, like
+its Maintenance twin, is disabled while both lists are empty. Labels are the
 name and abbreviated parent. IDs embed a generation — `rf-{gen}-{idx}`,
 `rd-{gen}-{idx}`, `rfc-{gen}` — so reused IDs never collide with items Tauri
 still holds, and a click on a stale item is ignored rather than opening
@@ -1559,7 +1680,7 @@ deleting app-data folders by hand:
 | Item | Frontend | Rust |
 |---|---|---|
 | Clear Recent Items | `clearRecentItems()` (recent files and folders, reading positions, explorer state) and menu rebuild; no confirmation | — |
-| Reset Preferences… | Confirm; remove `theme`, `toc`, `bundles`; apply the system theme and TOC default live and sync both menus | — |
+| Reset Preferences… | Confirm; remove `theme`, `toc`, `bundles`; apply the system theme and TOC default live and report both to the menu | — |
 | Forget Granted Locations… | Confirm | `forget_access_grants(keepDocument: true if a document is open)` |
 | Reset All App Data… | Confirm (mentions unsaved changes when dirty); close folder, delete the recovery journal, show welcome, then clear every `settings.ts` key and apply default preferences | `close_folder`, `clear_recovery`, then `forget_access_grants(keepDocument: false)` |
 
@@ -1579,7 +1700,8 @@ frontend. User-level tool installation is opt-in with `--install-tools`.
 `pnpm dev` runs Vite and Tauri together. `pnpm bundle` builds frontend assets and
 native bundles for the host. Standalone Cargo checks need an existing frontend
 build; do not run Vite's output-clearing build concurrently with Tauri embedding.
-`app/build.rs` generates stale/missing platform icons from `app/icons/icon.svg`.
+`app/build.rs` generates stale/missing platform icons from `app/icons/icon.svg`
+and embeds the short git commit that About shows on macOS.
 
 When adding a feature:
 
@@ -1606,9 +1728,10 @@ in the [release checklist](release-checklist.md#5-native-acceptance-matrix).
 ### Running the gate
 
 Run the [README verification commands](../README.md#verify) from the root, with
-the project Node runtime selected, sequentially in the listed order. Build
-frontend assets before native commands and never concurrently: Tauri embeds
-`dist/`, which Vite replaces. No dependencies should be installed for a test-only
+the project Node runtime selected. They may run in parallel, except that
+`pnpm build` finishes before the cargo test, clippy and build steps: Tauri
+embeds `dist/`, which Vite replaces
+([parallel verification](../AGENTS.md#parallel-verification)). No dependencies should be installed for a test-only
 edit unless the validation actually reports missing tooling.
 
 Vitest uses happy-dom by default. Rendering-pipeline tests use Node's native Web
@@ -1637,7 +1760,8 @@ Python tests use standard `unittest` with subprocess/installers mocked.
 | Search UI | Relative paths, limit/errors, query cancellation and stale-result rejection |
 | Explorer persistence | Reopening a folder restores its expansion (including later-page ancestors) without opening a document; selection follows the open document; one folder's state never applies to another; closing keeps the state and the recent entry; a folder left open after Clear Recent Items is not remembered again until reopened; a folder is listed in Open Recent as soon as it opens; a folder that no longer opens can be removed |
 | Settings | `settings.test.ts`, `storage.test.ts`: malformed values, safe defaults, bounded deduplicated recent files and folders (trimming longer lists from earlier releases), per-folder explorer state (earlier single-folder format, malformed entries, dropped with its recent folder), storage failures, reading-position caps/validation/write normalization, Reset Preferences and Clear App Data key scopes |
-| Mixed-document lifecycle | `documentLifecycle.test.ts`: literal text, edit/Save/Save As, dirty cancellation, retained canceled/failed deleted-file recovery, duplicate exit-request suppression, Markdown transitions, history, folder/drop independence, starting a never-seen document at the top (including drops), preserving the reading position on reload, startup without reopening a folder and forgetting a last document that no longer opens; a document listed in Open Recent as soon as it opens; File Changed on Disk (Cancel keeps the edits, Overwrite saves, the next save does not ask) and discarding edits that held back a reload shows the file on disk; reading positions restored by heading, ratio and editor cursor across navigation and restart; Open Recent folders; Maintenance confirmations, cancel paths, errors and Reset All App Data |
+| Mixed-document lifecycle | `documentLifecycle.test.ts`: literal text, edit/Save/Save As, dirty cancellation, retained canceled/failed deleted-file recovery, duplicate exit-request suppression, Markdown transitions, history, opening a folder (picker, drop, Open Recent) closing a document outside it but not one inside it or when the folder fails to open, starting a never-seen document at the top (including drops), preserving the reading position on reload, startup without reopening a folder and forgetting a last document that no longer opens; a document listed in Open Recent as soon as it opens; File Changed on Disk (Cancel keeps the edits, Overwrite saves, the next save does not ask) and discarding edits that held back a reload shows the file on disk; reading positions restored by heading, ratio and editor cursor across navigation and restart; Open Recent folders; Maintenance confirmations, cancel paths, errors and Reset All App Data; Unsaved Changes (Save, Don't Save, Cancel, failed save) for Close File, Close Folder with a document inside or outside the folder, opening another document, Back and quitting |
+| IPC error texts | `document.test.ts`: the Rust error constants the UI acts on (`CHANGED_ON_DISK`, `FILE_NOT_FOUND`, `NOT_GRANTED`) still match its checks |
 | Unsaved-edit recovery | Rust `recovery::tests`: round trip with newlines and quotes in the path, clearing, unreadable and oversized journals deleted, oversized edits refused. `recovery.test.ts`: only the newest edits written per interval, a delete waits for a write under way, an earlier session's journal kept until discarded. `documentLifecycle.test.ts`: restore at launch with the starting version; journal deleted on Save, Discard, confirmed exit and when the file already holds the edits |
 | Editor | `editor.test.ts`: language/text/theme, editor lifecycle and clamped position get/set |
 | Uncaught errors | `errors.test.ts`: every uncaught error or rejection is logged, the user is told at most once per 30 seconds, browser ResizeObserver notices are ignored, and a failing report does not loop |
@@ -1645,6 +1769,9 @@ Python tests use standard `unittest` with subprocess/installers mocked.
 | HTML/SVG boundaries | `purify.test.ts`, `svgSanitize.test.ts`, `resolvePath.test.ts`: unsafe content/URLs, fragment-only diagram links (`href` and `xlink:href`), local path policy, `localImageUrl` encoding per platform, literal error output |
 | Navigation/UI | `history`, `links` (including SVG `xlink:href` anchors), `toc` (including preference refresh), `search`, `recent` (full lists including open items, file/folder caps, Clear Recent Items), `theme`, `dom`, `images`, `codeBlocks` suites |
 | Open Recent menu | Rust `menu::tests`: home shortening at path boundaries, labels, item ids mapped to current paths; stale, malformed and unrelated ids ignored |
+| Menu rules | Rust `app_menu::tests`: unique ids; only always-available items enabled with nothing open; document, Save, folder and navigation rules; text commands need a focused text field or a native dialog; a hidden window leaves only items that show it or need no window; check marks; the About commit matches `git rev-parse` |
+| Shell report | `shellReport.test.ts` and Rust `app_menu::tests` parse the same `fixtures/shell-report.json`; only changes are sent, a failed send is retried, text-field focus sets `typing`. `documentLifecycle.test.ts` and `explorer.test.ts`: the report follows the document, unsaved and edit state, theme, TOC and explorer |
+| App version | `version.test.ts`: `Cargo.toml`, `Cargo.lock`, `tauri.conf.json` and `package.json` carry the same version |
 | Access grants | Rust `access::tests`: MRU-capped persisted grants, corrupt store, denial until a trusted grant, document decisions, one prompt at a time, one-shot Save As target, native drag paths, superseded reads, lexical scope, forgetting all but open locations while keeping declines |
 | Image protocol | Rust `protocol::tests`: extension allowlist; security headers on success and refusal; document/frame destinations refused; out-of-scope, no-scope and `..` requests; non-image, directory and missing files; images over 50 MiB; symlinked asset folders; image-named symlinks to other files |
 | Native URL helpers | Rust system/main tests: URL schemes/credentials/controls, deep-link authority, single percent-decoding and missing paths, navigation allowlist |

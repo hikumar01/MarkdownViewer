@@ -18,12 +18,14 @@ TypeScript frontend, and the OS WebView.
   validated `markdownviewer:///absolute/path` deep links (confirmed before
   opening); additional CLI instances forward a supported path to the running app.
 - Open folders through the native picker (Cmd/Ctrl+Shift+O), directory drop,
-  or File → Open Recent; close one with Cmd/Ctrl+Shift+W.
+  or File → Open Recent, which closes a document from outside the folder
+  (asking to save edits first); close one with Cmd/Ctrl+Shift+W.
 - Navigate a collapsible, virtualized explorer with hidden files, internal
   symlinks, recursive name search, and independently scrolling rows.
 - View/edit UTF-8 `.txt` and extensionless text literally; unsupported files stay visible.
 - Opt into Markdown split editing or full-width plain-text editing; Save/Save As
-  explicitly, with dirty-state guards.
+  explicitly. Closing, opening another document or quitting with unsaved edits
+  asks Save, Don't Save or Cancel.
 - Use Back/Forward, relative Markdown links, TOC, Find, and light/dark themes.
 - Follow heading anchors, inspect external-link URL tooltips, and launch HTTP(S)
   links in the system browser rather than navigating the app shell.
@@ -34,13 +36,15 @@ TypeScript frontend, and the OS WebView.
 - Use an H1–H6 scroll-spy TOC and case-insensitive Find with match counts/navigation.
 - Follow OS appearance or pin Light/Dark; a hashed pre-paint bootstrap minimizes
   theme flash.
-- Resume the last document and explorer root/expansion/selection; retain recent
-  files/folders and window bounds. File → Open Recent lists up to ten files and
-  five folders.
+- Resume the last document; reopening a folder restores its expansion and
+  selection; retain recent files/folders and window bounds. File → Open Recent
+  lists up to ten files and five folders.
 - Return to where you were reading in each of the last 100 documents, across
   navigation and restarts.
 - Clear recents, reset preferences, forget granted locations or reset all app
   data from **Maintenance** (app menu on macOS, File menu elsewhere).
+- Menu items that don't apply are greyed out rather than hidden; on macOS,
+  About shows the version and the commit it was built from.
 
 Use **Cmd** on macOS and **Ctrl** on Windows. The
 [product guide](docs/product-overview.md) includes detailed workflows, benefits,
@@ -137,6 +141,17 @@ pnpm dev
 Tauri starts Vite on port 1420 and opens the native application. Frontend edits
 hot-reload; Rust changes rebuild the app.
 
+To debug, use the tool for each side:
+
+- **TypeScript and UI:** View → Developer Tools (Cmd+Option+I on macOS,
+  Ctrl+Shift+I on Windows/Linux) or right-click → Inspect Element opens the
+  Web Inspector: DOM, CSS, console, network, and TypeScript sources with
+  breakpoints. It cannot see Rust code. Both exist only in debug builds such as
+  `pnpm dev`; release builds have no inspector.
+- **Rust:** `eprintln!` output appears in the terminal running `pnpm dev`. To
+  step through Rust, attach a native debugger (lldb, or CodeLLDB in VS Code) to
+  the running `markdownviewer` process.
+
 To also expose the Vite frontend to other devices on a trusted local network:
 
 ```bash
@@ -169,7 +184,10 @@ cargo build --locked --manifest-path app/Cargo.toml
 git diff --check
 ```
 
-Run sequentially in that order. Tests use temporary filesystem fixtures and
+`pnpm build` must finish before the `cargo test`, `cargo clippy` and
+`cargo build` steps, which embed `dist/`; the other steps are independent and
+can run in parallel ([AGENTS.md](AGENTS.md#parallel-verification)). Tests use
+temporary filesystem fixtures and
 stubbed Tauri APIs; setup tests mock installers and never install tools.
 Rust uses default `rustfmt` style (`cargo fmt` fixes what the check reports) on
 edition 2024; TypeScript style is enforced by the strict compiler settings in
@@ -219,7 +237,7 @@ architectural decision records, rejected alternatives and consequences:
 | remark/unified | Structural Markdown/HTML transforms and source positions for future syntax/writes | [Parser rationale](docs/architecture.md#markdown-parser-remarkunified) |
 | Shiki | Local TextMate grammars and dual-theme code output | [Highlighting rationale](docs/architecture.md#syntax-highlighter-shiki) |
 | Mermaid | Local asynchronous SVG, with separate sanitization and error/source fallback | [Diagram rationale](docs/architecture.md#diagram-renderer-mermaidjs) |
-| Independent explorer/document | Browse a different root without losing the open file or edits | [Folder architecture](docs/architecture.md#folder-browsing-and-plain-text-documents) |
+| Separate explorer/document state | Browse inside the folder without losing the open file; opening another folder closes a document outside it, asking to save edits first | [Folder architecture](docs/architecture.md#folder-browsing-and-plain-text-documents) |
 | Typed Rust writes | Narrow validation/error contracts instead of broad frontend fs grants | [Write design](docs/architecture.md#file-write-ipc-design) |
 | Access grants | Paths from the webview are honored only if a native flow (picker, drop, OS open, confirmation) approved them | [Access grants](docs/architecture.md#access-grants) |
 
@@ -231,7 +249,7 @@ advantage or guarantees that every plugin/diagram dialect composes automatically
 | Location | Role |
 |---|---|
 | `ui/` | Document lifecycle, explorer, editor, rendering, events, styles and frontend tests |
-| `app/src/` | Tauri startup, navigation guard, native commands, access grants, filesystem policy and image protocol |
+| `app/src/` | Tauri startup, menu bar, navigation guard, native commands, access grants, filesystem policy and image protocol |
 | `app/tauri.conf.json`, `app/capabilities/` | Build/bundle configuration, CSP and plugin permissions |
 | `index.html` | Application containers and startup theme bootstrap |
 | `setup.py`, `tests/` | Repeatable preparation and setup regressions |

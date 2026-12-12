@@ -32,6 +32,9 @@ const PREFERENCE_KEYS = [KEYS.theme, KEYS.toc, KEYS.bundles] as const
 // them. The only place these counts are set — Rust just bounds its IPC input.
 const MAX_RECENT_FILES = 10
 const MAX_RECENT_FOLDERS = 5
+// Reading positions kept (oldest dropped first) and the longest stored anchor.
+const MAX_POSITIONS = 100
+const MAX_ANCHOR_LENGTH = 512
 
 // --- Theme ------------------------------------------------------------------
 
@@ -202,9 +205,6 @@ export interface DocumentPosition {
   top?: number
   cursor?: number
 }
-
-const MAX_POSITIONS = 100
-const MAX_ANCHOR_LENGTH = 512
 
 function isOffset(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0

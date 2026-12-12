@@ -30,6 +30,13 @@ to onboard onto and clearly explains the product's value to users and contributo
 3. One home per topic: no duplicated content across docs; link instead.
 4. Consistent terminology across all docs.
 5. Never invent features, metrics or roadmap items; label planned work as planned.
+6. A behavior change updates, in the same task, every doc that describes it:
+   product overview, README, architecture (workflow, decision record,
+   testing-strategy row), the release checklist's native acceptance rows, and
+   an [upgrade note](docs/release-checklist.md#3-upgrade-notes-for-this-release)
+   for anything existing users will notice.
+7. Work you suggest that the maintainer has not asked for goes into
+   `docs/backlog.md`, not into code.
 
 ## Documentation
 
@@ -62,6 +69,17 @@ Use the current file names; propose renames rather than renaming silently.
 
 Follow current Rust and TypeScript conventions and match the surrounding code.
 
+- Constants sit at the top of the file that owns them, after imports and type
+  declarations. A value two modules need is exported by the module that owns
+  it; there is no catch-all constants file.
+- Rust error texts the UI acts on are constants on both sides (for example
+  `CHANGED_ON_DISK`); `ui/__tests__/document.test.ts` checks that they match.
+- Menu items and their enabled/checked rules live only in `app/src/app_menu.rs`;
+  an item that doesn't apply is disabled, never hidden. A fact a rule needs
+  from the frontend goes in `ShellReport` there, in `ui/shellReport.ts` and in
+  `ui/__tests__/fixtures/shell-report.json`. Call `syncShell()` after changing
+  anything `shellFacts()` in `ui/main.ts` reads.
+
 **Rust** (`app/`)
 
 - Edition 2024 in default `rustfmt` style: run `cargo fmt --manifest-path
@@ -72,6 +90,8 @@ Follow current Rust and TypeScript conventions and match the surrounding code.
   Keep `unwrap`/`expect` to tests, `build.rs`, application startup, and values
   that cannot fail.
 - `///` on items whose purpose is not obvious from the name; `//!` module docs.
+- Items are private unless another module uses them, then `pub`. Types in a
+  `pub` signature (such as a command's return type) are `pub` too.
 
 **TypeScript** (`ui/`)
 
@@ -88,6 +108,12 @@ Follow current Rust and TypeScript conventions and match the surrounding code.
   such as `Array.prototype.at`.
 - House style: two-space indent, single quotes, no semicolons.
 - Read and write localStorage only through `ui/settings.ts`.
+- Code that runs in the render worker (`ui/renderer/renderWorker.ts` and the
+  pipeline modules it imports) must not use `document`, `window` or other DOM
+  APIs: the worker has none. `vite.config.ts` resolves packages' `worker`
+  builds first for this reason.
+- Link app-wide stylesheets from the `index.html` head; do not import them in
+  TypeScript, which delays the first styled paint until scripts load.
 - Tests use Vitest; restore every `vi.spyOn`/`vi.stubGlobal` after the test.
 
 **Python** (`setup.py`, `tests/`): standard library only; tests use `unittest`.
@@ -133,7 +159,9 @@ each rule; do not weaken one without asking.
 
 **Data safety**
 
-- Never discard unsaved edits without `confirmDiscardIfDirty`.
+- Never discard unsaved edits without asking: `confirmSaveIfDirty` (Save,
+  Don't Save or Cancel) before leaving the document, Discard or Keep Editing
+  before leaving Edit Mode.
 - Call `syncRecovery()` wherever `app.dirty` changes, so the recovery journal
   holds unsaved edits and is deleted once there are none.
 - Every document write goes through `replace_file` (atomic replacement). Saves
@@ -180,11 +208,32 @@ each rule; do not weaken one without asking.
   scenarios that cannot be automated (native UI, OS integration) in the
   [release checklist](docs/release-checklist.md#5-native-acceptance-matrix).
 
+## Parallel verification
+
+Run checks while you implement, for example in a separate agent, instead of
+waiting until the end.
+
+- Independent of each other and safe during edits: setup tests, `tsc`, Vitest,
+  `cargo fmt --check`, `git diff --check`, and the doc link, anchor and Mermaid
+  checks.
+- Ordered: `pnpm build` finishes before `cargo test`, clippy and `cargo build`
+  start. With the default `custom-protocol` feature they embed `dist/`, which
+  the build empties and rewrites. Cargo steps share one target-directory lock,
+  so they run one at a time anyway.
+- A verification agent only reads and runs. It writes scratch files outside the
+  repository, deletes any temporary test it adds, runs no git write command,
+  and never stops the maintainer's `pnpm dev` (port 1420).
+- A failure in a file that is still being edited may be a half-finished change:
+  rerun that step after the edit lands before reporting it.
+- Parallel runs are early feedback. After the last edit, run the full gate once
+  more.
+
 ## Done when
 
-- The full gate passes: the README [Verify](README.md#verify) commands, in
-  order — setup tests, `tsc`, Vitest, frontend build, `cargo fmt --check`,
-  `cargo test`, clippy `-D warnings`, `cargo build`, `git diff --check`.
+- The full gate passes on the final files: the README [Verify](README.md#verify)
+  commands — setup tests, `tsc`, Vitest, frontend build, `cargo fmt --check`,
+  `cargo test`, clippy `-D warnings`, `cargo build`, `git diff --check`, with
+  the ordering in [Parallel verification](#parallel-verification).
 - Final report: files changed and why, removals with justification, security
   findings and status, remaining gaps, and the files the maintainer needs to
   stage.

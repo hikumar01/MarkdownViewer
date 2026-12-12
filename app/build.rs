@@ -3,8 +3,43 @@ use std::path::{Path, PathBuf};
 fn main() {
     println!("cargo:rerun-if-changed=icons");
     println!("cargo:rerun-if-changed=build.rs");
+    embed_commit();
     generate_icons();
     tauri_build::build();
+}
+
+fn git(args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    let text = text.trim();
+    (output.status.success() && !text.is_empty()).then(|| text.to_owned())
+}
+
+/// Embeds the short hash of the checked-out commit as MARKDOWNVIEWER_COMMIT,
+/// shown in the About panel. Skipped outside a git checkout. Reruns when HEAD
+/// moves: a checkout changes HEAD, a commit changes the branch's ref.
+fn embed_commit() {
+    let Some(commit) = git(&["rev-parse", "--short=7", "HEAD"]) else {
+        return;
+    };
+    println!("cargo:rustc-env=MARKDOWNVIEWER_COMMIT={commit}");
+    let mut watched = vec!["HEAD".to_owned(), "packed-refs".to_owned()];
+    watched.extend(git(&["symbolic-ref", "-q", "HEAD"]));
+    for name in watched {
+        // --git-path resolves the shared refs of a linked worktree too.
+        if let Some(path) = git(&["rev-parse", "--git-path", &name])
+            && Path::new(env!("CARGO_MANIFEST_DIR")).join(&path).exists()
+        {
+            println!(
+                "cargo:rerun-if-changed={}",
+                Path::new(env!("CARGO_MANIFEST_DIR")).join(path).display()
+            );
+        }
+    }
 }
 
 fn icons_dir() -> PathBuf {

@@ -1,5 +1,26 @@
 import { describe, it, expect } from 'vitest'
-import { showPlainText } from '../document'
+import { isAccessDeclined, isChangedOnDisk, isFileNotFound, showPlainText } from '../document'
+import accessRs from '../../app/src/access.rs?raw'
+import documentRs from '../../app/src/commands/document.rs?raw'
+
+function rustConst(source: string, name: string): string {
+  const value = new RegExp(`const ${name}: &str = "([^"]+)";`).exec(source)?.[1]
+  if (!value) throw new Error(`${name} not found in Rust source`)
+  return value
+}
+
+describe('Rust error texts the UI acts on', () => {
+  it('match the Rust constants', () => {
+    expect(isChangedOnDisk(rustConst(documentRs, 'CHANGED_ON_DISK'))).toBe(true)
+    expect(isFileNotFound(rustConst(documentRs, 'FILE_NOT_FOUND'))).toBe(true)
+    expect(isAccessDeclined(rustConst(accessRs, 'NOT_GRANTED'))).toBe(true)
+  })
+
+  it('do not match unrelated errors', () => {
+    const other = 'Not a regular file'
+    expect(isChangedOnDisk(other) || isFileNotFound(other) || isAccessDeclined(other)).toBe(false)
+  })
+})
 
 describe('plain-text view', () => {
   it('displays HTML and Markdown literally without generating executable elements', () => {

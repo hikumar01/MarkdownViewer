@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { getThemePreference, applyThemePreference, detectTheme } from '../events/theme'
+import { applyThemePreference, detectTheme } from '../events/theme'
+import { getThemePreference } from '../settings'
 
 beforeEach(() => {
   localStorage.clear()

@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
 
 #[derive(Default)]
-pub struct FolderState(pub Mutex<FolderSession>);
+pub struct FolderState(Mutex<FolderSession>);
 
 #[derive(Default)]
-pub struct FolderSession {
+struct FolderSession {
     id: u64,
     root: Option<PathBuf>,
     watcher: Option<notify::RecommendedWatcher>,
@@ -22,7 +22,7 @@ pub struct FolderSession {
 }
 
 impl FolderState {
-    pub(crate) fn root_for(&self, id: u64) -> Result<PathBuf, String> {
+    pub fn root_for(&self, id: u64) -> Result<PathBuf, String> {
         let session = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if session.id != id {
             return Err("Folder session changed".into());
@@ -30,7 +30,7 @@ impl FolderState {
         session.root.clone().ok_or("No folder open".into())
     }
 
-    pub(crate) fn open_root(&self) -> Option<PathBuf> {
+    pub fn open_root(&self) -> Option<PathBuf> {
         self.0
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -49,7 +49,7 @@ pub struct Folder {
 
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct Entry {
+struct Entry {
     name: String,
     path: String,
     kind: &'static str,
@@ -136,7 +136,7 @@ pub async fn open_folder(
     })
 }
 
-pub(crate) fn canonical_within_root(root: &Path, path: &Path) -> Result<PathBuf, String> {
+pub fn canonical_within_root(root: &Path, path: &Path) -> Result<PathBuf, String> {
     let relative = path
         .strip_prefix(root)
         .map_err(|_| "Folder is outside the selected root".to_string())?;

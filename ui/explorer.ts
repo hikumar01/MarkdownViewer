@@ -4,11 +4,15 @@ import { message as dialogMessage, confirm as dialogConfirm } from '@tauri-apps/
 import { debounce } from './debounce'
 import { isAccessDeclined } from './document'
 import { syncRecentMenu } from './events/recent'
+import { syncShell } from './shellReport'
 import {
   getLastOpenDir, getRecentFolders, addRecentFolder, removeRecentFolder,
   getExplorerSession, setExplorerSession,
 } from './settings'
 import { VirtualTree } from './virtualTree'
+
+// Matches the narrow layout in app.css, where the explorer is an overlay.
+const NARROW_LAYOUT = '(max-width: 760px)'
 
 interface Folder { id: number; path: string; watchError: string | null }
 interface Entry {
@@ -64,10 +68,13 @@ export class FolderExplorer {
   private readonly persistLater = debounce(() => this.persist(), 100)
   private readonly onOpen: (path: string, folderId: number) => Promise<void>
 
-  constructor(onOpen: (path: string, folderId: number) => Promise<void>) {
+  // `requestClose` runs for the close button, so it can do what File → Close
+  // Folder does; it defaults to closing just the folder.
+  constructor(onOpen: (path: string, folderId: number) => Promise<void>, requestClose?: () => Promise<void>) {
     this.onOpen = onOpen
+    const close = requestClose ?? (() => this.close())
     document.getElementById('explorer-refresh')!.addEventListener('click', () => this.refresh())
-    document.getElementById('explorer-close')!.addEventListener('click', () => { this.close().catch(console.error) })
+    document.getElementById('explorer-close')!.addEventListener('click', () => { close().catch(console.error) })
     document.getElementById('explorer-hide')!.addEventListener('click', () => this.toggle())
     document.getElementById('explorer-show')!.addEventListener('click', () => this.toggle())
     this.searchInput.addEventListener('input', () => {
@@ -102,6 +109,8 @@ export class FolderExplorer {
     })
     this.tree.addEventListener('scroll', () => this.persistLater())
     window.addEventListener('pagehide', () => this.persist())
+    // Crossing the narrow breakpoint shows or hides the explorer.
+    window.matchMedia(NARROW_LAYOUT).addEventListener('change', () => syncShell())
   }
 
   async init(): Promise<void> {
@@ -114,22 +123,21 @@ export class FolderExplorer {
         this.status.textContent = this.folder.watchError
       }
     })
-    await invoke('sync_folder_menu', { hasFolder: false })
   }
 
   // Opening a folder seen before restores what was expanded, selected and
-  // scrolled to there.
-  async open(path?: string): Promise<void> {
-    if (this.opening) return
+  // scrolled to there. Resolves true once this folder is open and restored.
+  async open(path?: string): Promise<boolean> {
+    if (this.opening) return false
     this.opening = true
     const generation = this.generation
     try {
       path ??= await invoke<string | null>('open_folder_dialog', {
         startDir: this.folder?.path ?? getLastOpenDir(),
       }) ?? undefined
-      if (!path || generation !== this.generation) return
+      if (!path || generation !== this.generation) return false
       const folder = await invoke<Folder>('open_folder', { path })
-      if (generation !== this.generation) { await invoke('close_folder'); return }
+      if (generation !== this.generation) { await invoke('close_folder'); return false }
       const restored = getExplorerSession(folder.path)
       this.cancelSearch()
       this.refreshLater.cancel()
@@ -150,14 +158,14 @@ export class FolderExplorer {
       const app = document.getElementById('app')!
       app.classList.add('has-folder')
       app.classList.remove('explorer-hidden')
-      app.classList.toggle('explorer-mobile-open', window.matchMedia('(max-width: 760px)').matches)
+      app.classList.toggle('explorer-mobile-open', window.matchMedia(NARROW_LAYOUT).matches)
       addRecentFolder(folder.path)
       syncRecentMenu()
-      await invoke('sync_folder_menu', { hasFolder: true })
+      syncShell()
       await this.load(folder.path)
       if (restored && folder === this.folder) {
         for (const expanded of restored.expanded.filter(p => within(folder.path, p)).sort((a, b) => a.length - b.length)) {
-          if (folder !== this.folder) return
+          if (folder !== this.folder) return false
           await this.reveal(expanded, true)
         }
         // Selection follows the open document; reveal it if it is the one
@@ -169,8 +177,9 @@ export class FolderExplorer {
         this.render()
       }
       this.persist()
+      return folder === this.folder
     } catch (err) {
-      if (isAccessDeclined(err)) return
+      if (isAccessDeclined(err)) return false
       if (path && getRecentFolders().includes(path)) {
         const remove = await dialogConfirm(`Could not open folder:\n${path}\n${err}\n\nRemove it from Open Recent?`,
           { title: 'Open Folder Failed', kind: 'warning', okLabel: 'Remove', cancelLabel: 'Keep' })
@@ -178,6 +187,7 @@ export class FolderExplorer {
       } else {
         await dialogMessage(`Could not open folder:\n${err}`, { title: 'Open Folder Failed', kind: 'error' })
       }
+      return false
     } finally { this.opening = false }
   }
 
@@ -195,12 +205,26 @@ export class FolderExplorer {
     this.rows = []
     this.virtual.setRows([])
     document.getElementById('app')!.classList.remove('has-folder', 'explorer-hidden', 'explorer-mobile-open')
-    await invoke('sync_folder_menu', { hasFolder: false })
+    syncShell()
   }
 
   toggle(): void {
-    if (this.folder) document.getElementById('app')!.classList.toggle(
-      window.matchMedia('(max-width: 760px)').matches ? 'explorer-mobile-open' : 'explorer-hidden')
+    if (!this.folder) return
+    document.getElementById('app')!.classList.toggle(
+      window.matchMedia(NARROW_LAYOUT).matches ? 'explorer-mobile-open' : 'explorer-hidden')
+    syncShell()
+  }
+
+  get hasFolder(): boolean {
+    return this.folder !== null
+  }
+
+  // Whether the explorer is on screen, following the CSS rules for each layout.
+  get isShown(): boolean {
+    const app = document.getElementById('app')!
+    return this.folder !== null && (window.matchMedia(NARROW_LAYOUT).matches
+      ? app.classList.contains('explorer-mobile-open')
+      : !app.classList.contains('explorer-hidden'))
   }
 
   setActive(path: string | null): void {
@@ -210,6 +234,16 @@ export class FolderExplorer {
       element.setAttribute('aria-selected', String(row?.entry && this.isSelected(row.entry)))
     }
     this.persist()
+  }
+
+  // True when `path` is in the open folder, or is the target of a link listed
+  // there (a document opened through a link has its target's path).
+  contains(path: string): boolean {
+    if (!this.folder) return false
+    if (within(this.folder.path, path)) return true
+    const linked = (entries: Entry[]) => entries.some(entry => entry.targetPath === path)
+    return [...this.directories.values()].some(directory => linked(directory.entries))
+      || linked(this.searchResults ?? [])
   }
 
   private isSelected(entry: Entry): boolean {

@@ -117,7 +117,7 @@ impl AccessState {
         self.lock().grants.folders.iter().any(|p| p == canonical)
     }
 
-    pub fn deny(&self, canonical: &Path) {
+    fn deny(&self, canonical: &Path) {
         self.lock().denied.insert(canonical.to_path_buf());
     }
 
@@ -155,7 +155,7 @@ impl AccessState {
     }
 
     /// True when `requested` is inside the current document's directory.
-    pub fn within_current_dir(&self, requested: &Path) -> bool {
+    fn within_current_dir(&self, requested: &Path) -> bool {
         self.current_dir()
             .is_some_and(|dir| lexically_within(&dir, requested))
     }
@@ -189,7 +189,7 @@ impl AccessState {
     }
 
     /// Reserves the single confirmation slot; `None` while another prompt is open.
-    pub fn begin_prompt(&self) -> Option<PromptGuard<'_>> {
+    fn begin_prompt(&self) -> Option<PromptGuard<'_>> {
         let mut session = self.lock();
         if session.prompting {
             return None;
@@ -239,7 +239,7 @@ impl AccessState {
     }
 }
 
-pub struct PromptGuard<'a>(&'a AccessState);
+struct PromptGuard<'a>(&'a AccessState);
 
 impl Drop for PromptGuard<'_> {
     fn drop(&mut self) {
@@ -303,7 +303,7 @@ fn normalized(path: &Path) -> Option<String> {
 /// relative references onto the document directory, and symlinked asset
 /// folders inside that directory must keep working. Callers still
 /// canonicalize before reading and re-validate the final target.
-pub(crate) fn lexically_within(dir: &Path, path: &Path) -> bool {
+pub fn lexically_within(dir: &Path, path: &Path) -> bool {
     let (Some(dir), Some(path)) = (normalized(dir), normalized(path)) else {
         return false;
     };

@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite'
+import { defaultClientConditions, defineConfig } from 'vite'
 
 // https://vitejs.dev/config/
 export default defineConfig({
@@ -12,6 +12,13 @@ export default defineConfig({
     },
   },
   envPrefix: ['VITE_', 'TAURI_ENV_*'],
+  resolve: {
+    // The Markdown pipeline also runs in the render worker, which has no DOM.
+    // Prefer a package's `worker` build over its `browser` build: the browser
+    // build of decode-named-character-reference calls document.createElement
+    // when it loads, which kills the worker. Worker builds run in the window too.
+    conditions: ['worker', ...defaultClientConditions],
+  },
   build: {
     // Target the WebView engine for each platform:
     // - Windows: WebView2 (Chromium-based, Chrome 105+)

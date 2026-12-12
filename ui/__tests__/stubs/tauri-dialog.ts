@@ -1,10 +1,14 @@
 let confirmResult = true
+// The label of the button a message dialog reports as pressed.
+let messageResult = 'Ok'
 let messageCalls: Array<{ msg: string; opts?: unknown }> = []
 let confirmCalls: Array<{ msg: string; opts?: unknown }> = []
 
 export function __setConfirmResult(v: boolean): void { confirmResult = v }
+export function __setMessageResult(v: string): void { messageResult = v }
 export function __resetDialog(): void {
   confirmResult = true
+  messageResult = 'Ok'
   messageCalls = []
   confirmCalls = []
 }
@@ -16,7 +20,7 @@ export function confirm(message: string, opts?: unknown): Promise<boolean> {
   return Promise.resolve(confirmResult)
 }
 
-export function message(msg: string, opts?: unknown): Promise<void> {
+export function message(msg: string, opts?: unknown): Promise<string> {
   messageCalls.push({ msg, opts })
-  return Promise.resolve()
+  return Promise.resolve(messageResult)
 }

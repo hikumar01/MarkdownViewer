@@ -1,23 +1,21 @@
-// github-markdown-css's light/dark stylesheets are loaded dynamically by
-// theme.ts via <link> elements that toggle on the active theme.
-import './styles/app.css'
-
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { message as dialogMessage, confirm as dialogConfirm } from '@tauri-apps/plugin-dialog'
 import { renderMarkdown } from './renderer/renderClient'
 import { initMermaid, rerenderMermaidTheme } from './renderer/mermaid'
-import { detectTheme, applyThemePreference, getThemePreference } from './events/theme'
+import { detectTheme, applyThemePreference } from './events/theme'
 import type { Theme, ThemePreference } from './events/theme'
 import { attachLinkHandlers, setBasePath } from './events/links'
 import { initDragDrop } from './events/drag'
 import { initToc, clearToc, toggleToc, isTocVisible, refreshTocVisibility } from './events/toc'
 import { initSearch, clearSearch, openSearch, updateSearchContent } from './events/search'
 import { clearRecentItems, syncRecentMenu } from './events/recent'
+import { initShellSync, syncShell } from './shellReport'
+import type { ReportedFacts } from './shellReport'
 import {
   getRecentFiles, addRecentFile, removeRecentFile,
   getLastFile, setLastFile, clearLastFile, getLastOpenDir, setLastOpenDir,
-  getDocumentPosition, setDocumentPosition, resetPreferences, clearAppData,
+  getDocumentPosition, setDocumentPosition, resetPreferences, clearAppData, getThemePreference,
 } from './settings'
 import type { DocumentPosition } from './settings'
 import { debounce } from './debounce'
@@ -25,7 +23,7 @@ import { AppState } from './appState'
 import { getElements, showDocument, showWelcomeView, setEditLayout } from './dom'
 import { renderPreview, cancelPreview } from './preview'
 import { MarkdownEditor } from './editor/editor'
-import { isAccessDeclined, isChangedOnDisk, showPlainText } from './document'
+import { isAccessDeclined, isChangedOnDisk, isFileNotFound, showPlainText } from './document'
 import type { DocumentResult, DocumentKind, SavedDocument } from './document'
 import { FolderExplorer } from './explorer'
 import { installGlobalErrorHandlers } from './errors'
@@ -43,6 +41,11 @@ const LIVE_PREVIEW_MS = 150
 const SAVE_SUPPRESS_MS = 1000
 // Reading positions are saved once scrolling settles.
 const POSITION_SAVE_MS = 250
+// Headings a reading position can be anchored to.
+const HEADINGS = 'h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]'
+// Button labels of the "save before …?" prompt.
+const SAVE = 'Save'
+const DONT_SAVE = "Don't Save"
 
 // Single owner of the mutable session state (open file, history, edit state).
 const app = new AppState()
@@ -59,6 +62,7 @@ let liveRenderDepth = 0
 let loadGeneration = 0
 let explorer: FolderExplorer | null = null
 let confirmingExit = false
+let closingFolder = false
 // Document whose reading position the panes show. Null while a load replaces
 // them, so scroll events from the swap are never saved against either file.
 let trackedPath: string | null = null
@@ -76,13 +80,6 @@ function findInDocument(): void {
 
 // --- Navigation history ---
 
-function syncNavMenu(): void {
-  invoke('sync_nav_menu', {
-    canBack:    app.history.canBack,
-    canForward: app.history.canForward,
-  }).catch(console.error)
-}
-
 // Loads a file without recording it in the navigation history. Used by
 // Back/Forward (the entry already exists) and auto-reload (not a navigation).
 // The flag is reset in `finally` so a failed load never leaves it stuck on.
@@ -93,19 +90,19 @@ async function loadWithoutHistory(path: string): Promise<void> {
 }
 
 async function goBack(): Promise<void> {
-  if (!(await confirmDiscardIfDirty())) return
+  if (!(await confirmSaveIfDirty('going back'))) return
   const path = app.history.back()
   if (path === null) return
   await loadWithoutHistory(path)
-  syncNavMenu()
+  syncShell()
 }
 
 async function goForward(): Promise<void> {
-  if (!(await confirmDiscardIfDirty())) return
+  if (!(await confirmSaveIfDirty('going forward'))) return
   const path = app.history.forward()
   if (path === null) return
   await loadWithoutHistory(path)
-  syncNavMenu()
+  syncShell()
 }
 
 // --- Title / menu sync ---
@@ -117,13 +114,26 @@ function updateTitle(): void {
   invoke('set_window_title', { filename }).catch(console.error)
 }
 
-function syncEditMenu(): void {
-  invoke('sync_edit_menu', { editMode: app.editMode, dirty: app.dirty }).catch(console.error)
+// What the window reports to Rust for the menu (see shellReport.ts).
+function shellFacts(): ReportedFacts {
+  return {
+    document:      app.filePath === null ? null : app.documentKind,
+    dirty:         app.dirty,
+    editMode:      app.editMode,
+    canBack:       app.history.canBack,
+    canForward:    app.history.canForward,
+    hasFolder:     explorer?.hasFolder ?? false,
+    explorerShown: explorer?.isShown ?? false,
+    tocVisible:    isTocVisible(),
+    theme:         getThemePreference(),
+  }
 }
 
-// Keeps unsaved edits in the recovery journal, and deletes it once there are
-// none. Call wherever app.dirty changes.
+// Reports the dirty state to Rust, which asks before quitting while it is
+// true, and keeps unsaved edits in the recovery journal (deleting it once
+// there are none). Call wherever app.dirty changes.
 function syncRecovery(text?: string): void {
+  syncShell()
   if (app.dirty && app.filePath) {
     recovery.keep({ path: app.filePath, version: app.fileVersion, text: text ?? editor.getText() })
   } else void recovery.clear()
@@ -135,10 +145,9 @@ function syncRecovery(text?: string): void {
 // linear read → render → commit sequence and the recovery UX lives in one place.
 async function handleOpenError(path: string, err: unknown): Promise<void> {
   if (isAccessDeclined(err)) return
-  const msg = String(err)
-  // canonical_document returns "File not found" when the path no longer
-  // resolves (deleted/moved/renamed). Offer to prune the recents entry.
-  if (msg.includes('File not found') && getRecentFiles().includes(path)) {
+  // The path no longer resolves (deleted/moved/renamed): offer to prune the
+  // recents entry.
+  if (isFileNotFound(err) && getRecentFiles().includes(path)) {
     const remove = await dialogConfirm(
       `${path}\n\nThis file no longer exists. Remove it from Open Recent?`,
       { title: 'File Not Found', kind: 'warning', okLabel: 'Remove', cancelLabel: 'Keep' },
@@ -208,17 +217,12 @@ async function loadFile(path: string, folderId?: number): Promise<boolean> {
     invoke('watch_file', { path }).catch(console.error)
 
     addRecentFile(path)
-    if (!app.navigatingHistory) {
-      app.history.push(path)
-      syncNavMenu()
-    }
+    if (!app.navigatingHistory) app.history.push(path)
 
     updateTitle()
     syncRecentMenu()
     setLastOpenDir(path)
     setLastFile(path)
-    invoke('sync_doc_menu', { hasFile: true, isMarkdown: kind === 'markdown' }).catch(console.error)
-    syncEditMenu()
     syncRecovery()
     return true
   } catch (err) {
@@ -232,7 +236,7 @@ async function loadFile(path: string, folderId?: number): Promise<boolean> {
 // (menu, recent, drag, deep link, in-doc links). Reload and history moves have
 // their own guards.
 async function openFileInteractive(path: string, folderId?: number): Promise<void> {
-  if (!(await confirmDiscardIfDirty())) return
+  if (!(await confirmSaveIfDirty('opening another document'))) return
   await loadFile(path, folderId)
 }
 
@@ -278,7 +282,6 @@ const scheduleLivePreview = debounce(() => {
 function handleEditorChange(text: string): void {
   app.dirty = text !== app.sourceText
   updateTitle()
-  syncEditMenu()
   syncRecovery(text)
   scheduleLivePreview()
 }
@@ -299,7 +302,7 @@ function enterEditMode(): void {
   }
   editor.setTheme(currentTheme)
   editor.focus()
-  syncEditMenu()
+  syncShell()
 }
 
 async function exitEditMode(): Promise<void> {
@@ -328,7 +331,6 @@ async function exitEditMode(): Promise<void> {
     updateSearchContent(getElements().content)
   }
   updateTitle()
-  syncEditMenu()
   syncRecovery()
 }
 
@@ -374,7 +376,6 @@ async function saveFile(): Promise<void> {
     app.dirty = editor.getText() !== text
     setLastFile(path)
     updateTitle()
-    syncEditMenu()
     syncRecovery()
   } catch (err) {
     app.suppressReloadUntil = 0
@@ -414,14 +415,11 @@ function adoptSavedFile({ path, version }: SavedDocument, text: string): void {
   addRecentFile(path)
   // Save As lands on a new document location — record it like an open.
   app.history.push(path)
-  syncNavMenu()
 
   updateTitle()
   syncRecentMenu()
   setLastOpenDir(path)
   setLastFile(path)
-  invoke('sync_doc_menu', { hasFile: true, isMarkdown: app.documentKind === 'markdown' }).catch(console.error)
-  syncEditMenu()
   syncRecovery()
 }
 
@@ -481,16 +479,46 @@ async function offerUnsavedEdits(saved: Recovery): Promise<boolean> {
   return true
 }
 
-// Returns true if it's safe to proceed (no unsaved changes, or the user agreed
-// to discard them); false if the user cancelled.
-async function confirmDiscardIfDirty(): Promise<boolean> {
+// Offers to save unsaved changes before `action`. Returns true if it's safe to
+// proceed: nothing was unsaved, the save succeeded, or the user chose not to
+// save. A failed save, or closing the dialog, cancels.
+async function confirmSaveIfDirty(action: string): Promise<boolean> {
   if (!app.dirty) return true
-  return dialogConfirm('You have unsaved changes. Discard them?', {
-    title: 'Discard Changes',
+  const choice = await dialogMessage(`Save your changes before ${action}?\n${app.filePath}`, {
+    title: 'Unsaved Changes',
     kind: 'warning',
-    okLabel: 'Discard',
-    cancelLabel: 'Cancel',
+    buttons: { yes: SAVE, no: DONT_SAVE, cancel: 'Cancel' },
   })
+  if (choice === SAVE) {
+    await saveFile()
+    return !app.dirty
+  }
+  return choice === DONT_SAVE
+}
+
+// File → Open Folder, Open Recent and a dropped folder. The folder opens
+// first; a document outside it then closes, and Cancel keeps it open.
+async function openFolderInteractive(path?: string): Promise<void> {
+  if (!explorer || !(await explorer.open(path))) return
+  const current = app.filePath
+  if (current === null || explorer.contains(current)) return
+  if (!(await confirmSaveIfDirty('closing the document'))) return
+  if (app.filePath === current) showWelcome()
+}
+
+// File → Close Folder and the explorer's close button. A document from the
+// folder closes with it; one opened from elsewhere stays open.
+async function closeFolderInteractive(): Promise<void> {
+  if (!explorer || closingFolder) return
+  closingFolder = true
+  try {
+    const path = app.filePath
+    if (path !== null && explorer.contains(path)) {
+      if (!(await confirmSaveIfDirty('closing the folder'))) return
+      if (app.filePath === path) showWelcome()
+    }
+    await explorer.close()
+  } finally { closingFolder = false }
 }
 
 // --- Scroll sync (edit mode) ---
@@ -564,8 +592,6 @@ function attachScrollSync(): void {
 // leaves it and when the window closes, and is restored when the document is
 // opened again — including after a restart. Content may have changed since,
 // so every stored value is a hint that is clamped on restore.
-
-const HEADINGS = 'h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]'
 
 // The last heading at or above the top of the preview, and how far below it
 // the reader is. Headings keep their place when images or diagrams above them
@@ -641,15 +667,12 @@ function showWelcome(): void {
 
   // Closing a file ends the session — reset history so Back/Forward are disabled.
   app.history.reset()
-  syncNavMenu()
 
   showWelcomeView()
   clearToc()
   clearSearch()
 
   updateTitle()
-  invoke('sync_doc_menu', { hasFile: false }).catch(console.error)
-  syncEditMenu()
   syncRecovery()
   clearLastFile()
 }
@@ -671,8 +694,7 @@ async function confirmMaintenance(title: string, message: string, okLabel: strin
 function applyDefaultPreferences(): void {
   resetPreferences()
   setTheme(applyThemePreference('system'))
-  invoke('sync_theme_menu', { preference: 'system' }).catch(console.error)
-  invoke('sync_toc_menu', { visible: isTocVisible() }).catch(console.error)
+  syncShell()
   refreshTocVisibility(app.filePath !== null && app.documentKind === 'markdown')
 }
 
@@ -724,7 +746,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (confirmingExit) return
     confirmingExit = true
     try {
-      if (await confirmDiscardIfDirty()) {
+      if (await confirmSaveIfDirty('quitting')) {
         rememberPosition()
         await recovery.clear()
         await invoke('exit_application')
@@ -740,18 +762,15 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   initToc()
   initSearch(findInDocument)
-  explorer = new FolderExplorer((path, id) => openFileInteractive(path, id))
+  explorer = new FolderExplorer((path, id) => openFileInteractive(path, id), closeFolderInteractive)
   await explorer.init()
-  await listen('open-folder', () => { explorer?.open().catch(console.error) })
-  await listen<string>('open-recent-folder', ({ payload }) => { explorer?.open(payload).catch(console.error) })
-  await listen('close-folder', () => { explorer?.close().catch(console.error) })
+  await listen('open-folder', () => { openFolderInteractive().catch(console.error) })
+  await listen<string>('open-recent-folder', ({ payload }) => { openFolderInteractive(payload).catch(console.error) })
+  await listen('close-folder', () => { closeFolderInteractive().catch(console.error) })
   await listen('explorer-toggle', () => explorer?.toggle())
 
-  // Sync menu checkmarks with localStorage on startup.
-  invoke('sync_theme_menu', { preference: getThemePreference() }).catch(() => {})
-  invoke('sync_toc_menu', { visible: isTocVisible() }).catch(() => {})
   syncRecentMenu()
-  syncEditMenu()
+  initShellSync(shellFacts)
   els.content.addEventListener('scroll', () => rememberPositionLater())
   window.addEventListener('pagehide', () => rememberPosition())
 
@@ -763,7 +782,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   await initDragDrop(
     () => app.filePath !== null,
     (path) => openFileInteractive(path),
-    (path) => explorer?.open(path),
+    (path) => openFolderInteractive(path),
   )
 
   // OS theme change — only fires when preference is 'system' (see theme.ts).
@@ -774,6 +793,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   // Manual theme selection from the View → Theme menu.
   await listen<string>('theme-set', ({ payload: pref }) => {
     setTheme(applyThemePreference(pref as ThemePreference))
+    syncShell()
   })
 
   // Go menu navigation.
@@ -821,9 +841,10 @@ window.addEventListener('DOMContentLoaded', async () => {
   })
 
   await listen('close-file', async () => {
-    if (!app.filePath) return
-    if (!(await confirmDiscardIfDirty())) return
-    showWelcome()
+    const path = app.filePath
+    if (!path) return
+    if (!(await confirmSaveIfDirty('closing'))) return
+    if (app.filePath === path) showWelcome()
   })
 
   await listen('find-in-doc', findInDocument)
@@ -844,14 +865,14 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   await listen('toc-toggle', () => {
     if (!app.filePath || app.documentKind !== 'markdown') return
-    const next = toggleToc()
-    invoke('sync_toc_menu', { visible: next }).catch(console.error)
+    toggleToc()
+    syncShell()
   })
 
   // File → Open File… — dialog is opened here so we can pass the current
   // file's directory (or the last successfully opened directory) as the start.
   await listen('menu-open-file', async () => {
-    if (!(await confirmDiscardIfDirty())) return
+    if (!(await confirmSaveIfDirty('opening another document'))) return
     const startDir = app.filePath ?? getLastOpenDir() ?? null
     const picked = await invoke<string | null>('open_file_dialog', { startDir })
     if (picked) await loadFile(picked)

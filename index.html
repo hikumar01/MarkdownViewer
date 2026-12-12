@@ -17,6 +17,9 @@
         if (_dark) document.documentElement.classList.add('dark')
       } catch (_) {}
     </script>
+    <!-- Linked here rather than imported by main.ts so the styled window paints
+         as soon as the page and stylesheet load, without waiting for scripts. -->
+    <link rel="stylesheet" href="/ui/styles/app.css" />
     <script type="module" src="/ui/main.ts"></script>
   </head>
   <body>

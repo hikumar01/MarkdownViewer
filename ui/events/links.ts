@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core'
 import { resolveMdHref } from '../renderer/resolvePath'
 
+const XLINK_NS = 'http://www.w3.org/1999/xlink'
+
 let tooltip: HTMLDivElement | null = null
 let hoverTimer: number | null = null
 let activeAnchor: HTMLAnchorElement | null = null
@@ -41,8 +43,6 @@ function isMdLink(href: string): boolean {
   if (!href || href.includes('://') || href.startsWith('#') || href.startsWith('/')) return false
   return /\.(md|markdown)(\?[^#]*)?(#.*)?$/i.test(href)
 }
-
-const XLINK_NS = 'http://www.w3.org/1999/xlink'
 
 // Reads a link target from the plain `href` attribute (HTML and SVG 2) or the
 // namespaced `xlink:href` that Mermaid emits for diagram links. The CSS

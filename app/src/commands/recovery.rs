@@ -5,7 +5,7 @@
 //! it while there are unsaved edits, deletes it once they are saved or
 //! discarded, and offers to restore it at the next launch.
 
-use super::document::{MAX_BYTES, blocking, replace_file};
+use crate::disk::{MAX_BYTES, blocking, replace_file};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Read};

@@ -5,6 +5,7 @@ import { __emit, __resetEvents } from './stubs/tauri-event'
 import { __getConfirmCalls, __resetDialog, __setConfirmResult } from './stubs/tauri-dialog'
 import { addRecentFolder, getExplorerSession, getRecentFolders, setExplorerSession } from '../settings'
 import { clearRecentItems } from '../events/recent'
+import { initShellSync } from '../shellReport'
 
 const HTML = `<div id="app"><main id="content">Current document</main>
   <button id="explorer-show"></button><aside id="explorer">
@@ -67,6 +68,44 @@ describe('folder explorer', () => {
     expect(document.getElementById('content')!.textContent).toBe('Current document')
     expect(document.getElementById('app')!.classList.contains('has-folder')).toBe(false)
     expect(document.getElementById('folder-tree')!.children.length).toBe(0)
+  })
+
+  it('checks View → Folder Explorer only while the explorer is shown', async () => {
+    const explorer = new FolderExplorer(async () => {})
+    initShellSync(() => ({
+      document: null, dirty: false, editMode: false, canBack: false, canForward: false, tocVisible: false,
+      theme: 'system', hasFolder: explorer.hasFolder, explorerShown: explorer.isShown,
+    }))
+    // What Rust last heard; View → Folder Explorer is enabled and checked from it.
+    const menu = () => {
+      const report = __invokeCalls.filter(c => c.cmd === 'sync_shell').pop()?.args?.report as
+        { hasFolder: boolean; explorerShown: boolean } | undefined
+      return { hasFolder: report?.hasFolder, explorerShown: report?.explorerShown }
+    }
+    // happy-dom's own API; resizing fires media-query change events.
+    const setWidth = (width: number) =>
+      (window as unknown as { happyDOM: { setViewport(size: { width: number }): void } }).happyDOM.setViewport({ width })
+    await explorer.init()
+    expect(menu()).toEqual({ hasFolder: false, explorerShown: false })
+    await explorer.open()
+    expect(menu()).toEqual({ hasFolder: true, explorerShown: true })
+    document.getElementById('explorer-hide')!.click()
+    expect(menu()).toEqual({ hasFolder: true, explorerShown: false })
+    document.getElementById('explorer-show')!.click()
+    expect(menu()).toEqual({ hasFolder: true, explorerShown: true })
+
+    // The narrow layout shows the explorer only as an opened overlay.
+    setWidth(500)
+    await vi.waitFor(() => expect(menu()).toEqual({ hasFolder: true, explorerShown: false }))
+    explorer.toggle()
+    expect(menu()).toEqual({ hasFolder: true, explorerShown: true })
+    explorer.toggle()
+    expect(menu()).toEqual({ hasFolder: true, explorerShown: false })
+    setWidth(1024)
+    await vi.waitFor(() => expect(menu()).toEqual({ hasFolder: true, explorerShown: true }))
+
+    await explorer.close()
+    expect(menu()).toEqual({ hasFolder: false, explorerShown: false })
   })
 
   it('lists the folder under File → Open Recent as soon as it opens', async () => {
@@ -301,5 +340,28 @@ describe('folder explorer', () => {
     expect(alias.getAttribute('aria-selected')).toBe('true')
     expect(alias.title).toContain('Symbolic link')
     await explorer.close()
+  })
+
+  it('counts documents under the folder, and link targets it lists, as in the folder', async () => {
+    const link = (name: string, targetPath: string) =>
+      ({ name, path: `/root/${name}`, kind: 'text', targetPath, isSymlink: true })
+    __setInvokeImpl(cmd => {
+      if (cmd === 'open_folder') return { id: 1, path: '/root', watchError: null }
+      if (cmd === 'list_directory') return listing([link('listed', '/elsewhere/listed.txt')])
+      if (cmd === 'search_folder') return { entries: [link('found', '/elsewhere/found.txt')], truncated: false, warnings: [] }
+    })
+    const explorer = new FolderExplorer(async () => {})
+    expect(explorer.contains('/root/a.txt')).toBe(false)
+    await explorer.open('/root')
+    expect(explorer.contains('/root/deep/a.txt')).toBe(true)
+    expect(explorer.contains('/rooted/a.txt')).toBe(false)
+    expect(explorer.contains('/elsewhere/listed.txt')).toBe(true)
+    expect(explorer.contains('/elsewhere/found.txt')).toBe(false)
+    const input = document.getElementById('explorer-search') as HTMLInputElement
+    input.value = 'found'
+    input.dispatchEvent(new Event('input'))
+    await vi.waitFor(() => expect(explorer.contains('/elsewhere/found.txt')).toBe(true))
+    await explorer.close()
+    expect(explorer.contains('/root/deep/a.txt')).toBe(false)
   })
 })
