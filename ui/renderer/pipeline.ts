@@ -5,8 +5,11 @@ import remarkRehype from 'remark-rehype'
 import rehypeRaw from 'rehype-raw'
 import rehypeSlug from 'rehype-slug'
 import rehypeSanitize from 'rehype-sanitize'
-import rehypeShiki from '@shikijs/rehype'
+import rehypeShikiFromHighlighter from '@shikijs/rehype/core'
 import rehypeStringify from 'rehype-stringify'
+import { createBundledHighlighter } from 'shiki/core'
+import { createOnigurumaEngine } from 'shiki/engine/oniguruma'
+import { bundledLanguages } from 'shiki/langs'
 import { visit } from 'unist-util-visit'
 import type { Plugin, Processor } from 'unified'
 import type { Root as HastRoot, Element } from 'hast'
@@ -16,6 +19,27 @@ import { collectBundlePlugins, defaultEnabledBundles } from './bundles'
 import type { BundleId } from './bundles'
 
 const PASSTHROUGH_PREFIXES = ['data:', 'blob:'] as const
+const SHIKI_THEMES = { light: 'github-light', dark: 'github-dark' } as const
+
+// Only the themes in use: the full shiki bundle ships every theme.
+const createHighlighter = createBundledHighlighter({
+  langs: bundledLanguages,
+  themes: {
+    'github-light': () => import('shiki/themes/github-light.mjs'),
+    'github-dark': () => import('shiki/themes/github-dark.mjs'),
+  },
+  engine: () => createOnigurumaEngine(import('shiki/wasm')),
+})
+
+let highlighter: ReturnType<typeof createHighlighter> | undefined
+
+function getHighlighter(): ReturnType<typeof createHighlighter> {
+  highlighter ??= createHighlighter({
+    themes: Object.values(SHIKI_THEMES),
+    langs: Object.keys(bundledLanguages),
+  })
+  return highlighter
+}
 
 // Rehype, not remark: hName/hProperties on mdast wrap the default <pre> instead
 // of replacing it, yielding <pre><pre><code>.
@@ -66,7 +90,10 @@ const rehypeResolveImages: Plugin<[], HastRoot> = () => {
   }
 }
 
-function buildProcessor(enabled: readonly BundleId[]): Processor {
+function buildProcessor(
+  enabled: readonly BundleId[],
+  shiki: Awaited<ReturnType<typeof createHighlighter>>,
+): Processor {
   const { remark: bundleRemark, rehype: bundleRehype } = collectBundlePlugins(enabled)
   return unified()
     .use(remarkParse)
@@ -86,7 +113,7 @@ function buildProcessor(enabled: readonly BundleId[]): Processor {
     // Before Shiki, so Shiki only highlights vetted code and its inline styles survive.
     .use(rehypeSanitize, sanitizeOptions)
     // Dual theme via CSS variables, so a theme switch needs no re-render.
-    .use(rehypeShiki, { themes: { light: 'github-light', dark: 'github-dark' } })
+    .use(rehypeShikiFromHighlighter, shiki, { themes: SHIKI_THEMES })
     // No allowDangerousHtml: rehypeRaw left no raw nodes.
     .use(rehypeStringify)
     .freeze() as unknown as Processor
@@ -95,11 +122,11 @@ function buildProcessor(enabled: readonly BundleId[]): Processor {
 // Frozen chains are immutable, so each enabled-bundle set gets its own processor.
 const processorCache = new Map<string, Processor>()
 
-function getProcessor(enabled: readonly BundleId[]): Processor {
+async function getProcessor(enabled: readonly BundleId[]): Promise<Processor> {
   const key = [...enabled].sort().join(',')
   let processor = processorCache.get(key)
   if (!processor) {
-    processor = buildProcessor(enabled)
+    processor = buildProcessor(enabled, await getHighlighter())
     processorCache.set(key, processor)
   }
   return processor
@@ -120,6 +147,7 @@ export async function renderMarkdown(
       },
     })
   }
-  const file = await getProcessor(enabledBundles).process({ value: content, data: { basePath } })
+  const processor = await getProcessor(enabledBundles)
+  const file = await processor.process({ value: content, data: { basePath } })
   return String(file)
 }

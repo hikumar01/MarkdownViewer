@@ -14,6 +14,9 @@ Steps:
     3. Install dependencies exactly as locked: pnpm install --frozen-lockfile,
        then cargo fetch --locked.
     4. Run pnpm build, so dist/ exists for standalone cargo commands and IDEs.
+    5. Enable the git pre-commit hook (.githooks/pre-commit), which runs the
+       full Verify gate on each commit. Skipped outside a git checkout, and
+       never replaces hooks that are already set up.
 
 Pinned versions come from .node-version, the packageManager field in
 package.json and app/rust-toolchain.toml. Rust and Node.js may be newer; pnpm
@@ -52,6 +55,7 @@ MACOS   = platform.system() == "Darwin"
 
 ROOT = Path(__file__).resolve().parent
 APP  = ROOT / "app"
+HOOKS_DIR = ".githooks"
 
 PINNED_NODE_VERSION = (ROOT / ".node-version").read_text().strip()
 PINNED_PNPM_VERSION = json.loads((ROOT / "package.json").read_text())["packageManager"].split("@")[1]
@@ -258,6 +262,31 @@ def frontend_build() -> bool:
     return True
 
 
+def enable_git_hooks() -> None:
+    """Point git at .githooks unless other hooks are set up. Never fails setup."""
+    hdr("Enabling the pre-commit hook")
+    if not which("git") or run(["git", "rev-parse", "--is-inside-work-tree"], cwd=str(ROOT)).returncode != 0:
+        warn("Not a git checkout; pre-commit hook not enabled")
+        return
+    enable = f"git config core.hooksPath {HOOKS_DIR}"
+    current = run(["git", "config", "--get", "core.hooksPath"], cwd=str(ROOT)).stdout.strip()
+    if current == HOOKS_DIR:
+        ok("Pre-commit hook already enabled")
+        return
+    if current:
+        warn(f"core.hooksPath is {current}; left unchanged. To use this repository's hook: {enable}")
+        return
+    hooks = Path(ROOT, run(["git", "rev-parse", "--git-path", "hooks"], cwd=str(ROOT)).stdout.strip())
+    existing = sorted(p.name for p in hooks.glob("*") if not p.name.endswith(".sample")) if hooks.is_dir() else []
+    if existing:
+        warn(f"Existing hooks in {hooks} ({', '.join(existing)}); left unchanged. To use this repository's hook: {enable}")
+        return
+    if run(["git", "config", "core.hooksPath", HOOKS_DIR], cwd=str(ROOT)).returncode != 0:
+        warn(f"Could not enable the pre-commit hook; run: {enable}")
+        return
+    ok("Pre-commit hook enabled: each commit runs the Verify gate")
+
+
 def main() -> int:
     """Run the checks, then install and build unless --check; return the exit code."""
     parser = argparse.ArgumentParser(description="markdownviewer environment setup")
@@ -325,6 +354,8 @@ def main() -> int:
 
     if not frontend_build():
         return 1
+
+    enable_git_hooks()
 
     print()
     print(_c("1;32", "  Setup complete!"))

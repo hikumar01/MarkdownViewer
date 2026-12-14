@@ -1,8 +1,11 @@
 import contextlib
 import importlib.util
 import io
+import os
 from pathlib import Path
+import shutil
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +13,7 @@ from unittest.mock import patch
 SPEC = importlib.util.spec_from_file_location("project_setup", Path(__file__).resolve().parents[1] / "setup.py")
 setup = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(setup)
+HOOK = Path(__file__).resolve().parents[1] / ".githooks" / "pre-commit"
 
 
 class SetupTests(unittest.TestCase):
@@ -20,7 +24,26 @@ class SetupTests(unittest.TestCase):
             stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
             for name in ("python", "platform_deps", "rust", "node", "pnpm"):
                 stack.enter_context(patch.object(setup, f"check_{name}", return_value=checks.get(name, True)))
+            self.enable_hooks = stack.enter_context(patch.object(setup, "enable_git_hooks"))
             return setup.main()
+
+    def hook_enabled(self, hooks_path="", hook_files=()):
+        """Run enable_git_hooks against fake git output; report whether it set core.hooksPath."""
+        calls = []
+        with tempfile.TemporaryDirectory() as hooks_dir:
+            for name in hook_files:
+                Path(hooks_dir, name).touch()
+
+            def git(cmd, **kwargs):
+                calls.append(cmd)
+                if cmd[1:3] == ["config", "--get"]:
+                    return subprocess.CompletedProcess(cmd, 0 if hooks_path else 1, hooks_path)
+                return subprocess.CompletedProcess(cmd, 0, hooks_dir if cmd[1:3] == ["rev-parse", "--git-path"] else "")
+
+            with patch.object(setup, "which", return_value="/tools/git"), patch.object(setup, "run", side_effect=git), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                setup.enable_git_hooks()
+        return ["git", "config", "core.hooksPath", setup.HOOKS_DIR] in calls
 
     def test_check_reports_platform_failure_and_never_installs(self):
         with patch.object(setup, "install_rust") as install:
@@ -50,6 +73,14 @@ class SetupTests(unittest.TestCase):
             install.assert_called_once()
             fetch.assert_called_once()
             build.assert_called_once()
+            self.enable_hooks.assert_called_once()
+
+    def test_enables_the_hook_in_a_plain_checkout(self):
+        self.assertTrue(self.hook_enabled(hook_files=["pre-commit.sample"]))
+
+    def test_never_replaces_existing_hooks_or_hooks_path(self):
+        self.assertFalse(self.hook_enabled(hooks_path=".husky"))
+        self.assertFalse(self.hook_enabled(hook_files=["pre-commit"]))
 
     def test_rejects_prerelease_and_malformed_versions(self):
         self.assertEqual(setup.version_tuple("v26.15.0"), (26, 15, 0))
@@ -96,6 +127,40 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0], ["C:/tools/pnpm.cmd", "build"])
             self.assertFalse(run.call_args.kwargs["capture_output"])
             self.assertNotIn("shell", run.call_args.kwargs)
+
+
+@unittest.skipIf(os.name == "nt" or not shutil.which("sh"), "needs a POSIX shell")
+class PreCommitHookTests(unittest.TestCase):
+    def run_hook(self, failing=""):
+        """Run the hook with fake git/python3/pnpm/cargo that log each call; FAIL makes one exit 1."""
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp, "calls.log")
+            for tool in ("git", "python3", "pnpm", "cargo"):
+                fake = Path(tmp, tool)
+                fake.write_text(
+                    f'#!/bin/sh\necho "{tool} $*" >> "{log}"\n'
+                    f'[ "{tool} $*" != "$FAIL" ] || exit 1\n'
+                    f'[ "$1" != rev-parse ] || echo "{tmp}"\n'
+                )
+                fake.chmod(0o755)
+            env = {"PATH": f"{tmp}{os.pathsep}/usr/bin{os.pathsep}/bin", "FAIL": failing}
+            result = subprocess.run(["sh", str(HOOK)], env=env, capture_output=True, text=True)
+            return result.returncode, log.read_text().splitlines()
+
+    def test_runs_every_suite_and_builds_before_cargo_embeds_dist(self):
+        code, calls = self.run_hook()
+        self.assertEqual(code, 0)
+        for expected in ("python3 -m unittest discover -s tests", "pnpm exec tsc --noEmit", "pnpm test",
+                         "git diff --check HEAD"):
+            self.assertIn(expected, calls)
+        cargo = [i for i, call in enumerate(calls) if call.startswith("cargo ")]
+        self.assertEqual([calls[i].split()[1] for i in cargo], ["fmt", "test", "clippy", "build"])
+        self.assertLess(calls.index("pnpm build"), cargo[0])
+
+    def test_stops_at_the_first_failure(self):
+        code, calls = self.run_hook(failing="pnpm build")
+        self.assertEqual(code, 1)
+        self.assertEqual(calls[-1], "pnpm build")
 
 
 if __name__ == "__main__":

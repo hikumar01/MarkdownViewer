@@ -79,6 +79,8 @@ and embedded in the app.
 | Explicit saves | Save, Don't Save or Cancel when leaving; the app writes only when asked, and a crash journal protects unsaved edits |
 | Heading-anchored reading positions | Images and diagrams change height after load; a heading moves with its content |
 | Syntax extensions in opt-in bundles | Future syntax ships in groups, so ordinary prose is not reinterpreted unless the user enables it |
+| Release builds optimized for size | A smaller download; the Rust side mostly does file I/O, so speed matters less there. Only the two code themes in use are shipped |
+| Full gate on every commit | A pre-commit hook runs every suite, so a failing change is caught before it reaches history |
 
 ## Document lifecycle
 
@@ -301,13 +303,14 @@ Settings tolerate malformed or older formats and fall back to defaults.
 
 ## Testing strategy
 
-The [Verify](../README.md#verify) steps run three suites:
+The [Verify](../README.md#verify) gate, which a pre-commit hook runs on every
+commit, runs three suites:
 
 | Suite | Covers |
 |---|---|
 | Rust unit tests | Reading and classifying documents, atomic saves and conflicts, recovery journal, folder listing, search and symlinks, access grants, image protocol, URL and deep-link checks, navigation guard, menu rules, file-event classification |
 | UI tests (Vitest) | Document lifecycle and unsaved-changes prompts, explorer, settings, rendering and sanitizers, links, history, TOC, Find, theme, Open Recent, reading positions, menu-state reporting |
-| Python tests | Setup script: platform checks, pinned versions, locked installs, failures |
+| Python tests | Setup script: platform checks, pinned versions, locked installs, failures, enabling the pre-commit hook; the hook's step order |
 
 The suites stub the WebView, native dialogs, menus and OS file events, and the
 symlink tests run only on Unix. The production CSP, real file events, Windows
