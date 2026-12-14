@@ -25,6 +25,13 @@ export function sanitizeSvgFragment(svgString: string): DocumentFragment {
   const unsafeElements = 'script, iframe, frame, object, embed, form, meta, base, link'
   for (const el of Array.from(source.querySelectorAll(unsafeElements))) el.remove()
 
+  // SMIL can rewrite a vetted href after sanitizing (values="#a;javascript:…").
+  // Mermaid emits no <animate> or <set>, so drop any that target href.
+  for (const el of Array.from(source.querySelectorAll('animate, set'))) {
+    const target = el.getAttribute('attributeName')?.trim().toLowerCase()
+    if (target === 'href' || target === 'xlink:href') el.remove()
+  }
+
   // Strip on* handlers, dangerous URLs and non-fragment <a> hrefs: loose mode emits
   // `click … href` as an unchecked <a xlink:href>. localName matches href and xlink:href.
   for (const el of Array.from(source.querySelectorAll('*'))) {

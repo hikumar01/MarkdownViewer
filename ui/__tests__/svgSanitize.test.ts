@@ -90,6 +90,19 @@ describe('sanitizeSvgFragment', () => {
     expect(frag.querySelector('image')?.getAttribute('href')).toBe('data:image/png;base64,AAAA')
   })
 
+  it('drops <animate>/<set> that could rewrite a vetted href', () => {
+    // values starts with "#", so a per-attribute URL check alone keeps it.
+    const frag = sanitizeSvgFragment(
+      '<svg xmlns:xlink="http://www.w3.org/1999/xlink"><a href="#a">' +
+        '<animate attributeName="href" values="#a;javascript:alert(1)"/>' +
+        '<set attributeName="xlink:href" to="#b"/>' +
+        '<animate attributeName="opacity" values="0;1"/><text>x</text></a></svg>',
+    )
+    expect(html(frag).toLowerCase()).not.toContain('javascript:')
+    expect(frag.querySelector('set')).toBeNull()
+    expect(frag.querySelectorAll('animate')).toHaveLength(1)
+  })
+
   it('removes navigation-capable meta, base, link, and form elements', () => {
     const frag = sanitizeSvgFragment(
       '<svg><foreignObject><div><meta http-equiv="refresh" content="0;url=https://x"><base href="https://x/"><link rel="stylesheet" href="x.css"><form action="https://x"><button>go</button></form><p>ok</p></div></foreignObject></svg>',

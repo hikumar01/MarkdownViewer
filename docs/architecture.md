@@ -166,7 +166,8 @@ flowchart LR
   treatment as Markdown. A second sanitizer checks the final HTML before it
   reaches the page.
 - Diagrams render after layout. Their SVG has a separate sanitizer that allows
-  only in-page links; a broken diagram shows its error and source instead.
+  only in-page links and drops animations that could change a link; a broken
+  diagram shows its error and source instead.
 - A new syntax plugin must run in the worker and before sanitization, with
   tests.
 
