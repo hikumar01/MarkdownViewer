@@ -44,6 +44,8 @@ Setup reads runtime/package-manager pins, validates tools/platform requirements,
 runs `pnpm install --frozen-lockfile`, fetches locked Rust dependencies from
 `app/`, and builds fresh assets into `dist/`. It does **not** silently skip the
 build because old output exists. Dependency downloads can require network access.
+It then enables the [pre-commit hook](#verify) for this checkout, unless other
+git hooks are already set up.
 
 Missing user-level tools are not installed unless explicitly requested:
 
@@ -109,22 +111,17 @@ need Tauri and will not work in an ordinary browser without the test stubs.
 ## Verify
 
 ```bash
-python3 -m unittest discover -s tests -v
-pnpm exec tsc --noEmit
-pnpm test
-pnpm build
-cargo fmt --manifest-path app/Cargo.toml --check
-cargo test --locked --manifest-path app/Cargo.toml
-cargo clippy --locked --manifest-path app/Cargo.toml --all-targets -- -D warnings
-cargo build --locked --manifest-path app/Cargo.toml
-git diff --check
+sh .githooks/pre-commit
 ```
 
-`pnpm build` must finish before the `cargo test`, `cargo clippy` and
-`cargo build` steps, which embed `dist/`; the other steps are independent and
-can run in parallel ([AGENTS.md](AGENTS.md#verification)). Tests use
-temporary filesystem fixtures and
-stubbed Tauri APIs; setup tests mock installers and never install tools.
+The script runs the full gate: Python setup tests, `tsc`, Vitest, `pnpm build`,
+then `cargo fmt --check`, `cargo test`, `cargo clippy -D warnings` and
+`cargo build` (which embed `dist/`, so the build runs first), and
+`git diff --check`. It stops at the first failure. Setup enables it as the git
+pre-commit hook, so every commit runs it on the working tree, including
+unstaged changes; `git commit --no-verify` skips it. On Windows, run it from
+Git Bash. Tests use temporary filesystem fixtures and stubbed Tauri APIs;
+setup tests mock installers and never install tools.
 Rust uses default `rustfmt` style (`cargo fmt` fixes what the check reports) on
 edition 2024; TypeScript style is enforced by the strict compiler settings in
 `tsconfig.json`. No Markdown lint/autofix feature or lint-rule toolchain is

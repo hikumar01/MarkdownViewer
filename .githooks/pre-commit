@@ -1,0 +1,36 @@
+#!/bin/sh
+# Runs the full Verify gate (README.md#verify) before each commit. Run it
+# directly to verify without committing; `git commit --no-verify` skips it.
+# It checks the working tree, so unstaged changes are tested too.
+
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+if command -v python3 >/dev/null 2>&1; then PYTHON=python3; else PYTHON=python; fi
+
+for tool in "$PYTHON" pnpm cargo; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "pre-commit: $tool not found on PATH; select the tools from README.md#setup." >&2
+    exit 1
+  fi
+done
+
+step() {
+  echo "pre-commit: $*"
+  if ! "$@"; then
+    echo "pre-commit: failed: $*" >&2
+    echo "Fix it and retry, or skip the checks with git commit --no-verify." >&2
+    exit 1
+  fi
+}
+
+step "$PYTHON" -m unittest discover -s tests
+step pnpm exec tsc --noEmit
+step pnpm test
+# Before the cargo steps: they embed dist/, which this rewrites.
+step pnpm build
+step cargo fmt --manifest-path app/Cargo.toml --check
+step cargo test --locked --manifest-path app/Cargo.toml
+step cargo clippy --locked --manifest-path app/Cargo.toml --all-targets -- -D warnings
+step cargo build --locked --manifest-path app/Cargo.toml
+# Against HEAD, so both staged and unstaged changes are checked.
+step git diff --check HEAD

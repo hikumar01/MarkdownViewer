@@ -40,3 +40,13 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+# Release builds only (`pnpm bundle`, `cargo build --release`); dev builds and
+# tests keep the default dev profile. Optimizes for a smaller binary. Keep the
+# default panic = "unwind" so a panicking command returns an error instead of
+# aborting the app.
+[profile.release]
+opt-level = "z"
+codegen-units = 1
+lto = true
+strip = true

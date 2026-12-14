@@ -167,16 +167,17 @@ ask before weakening one.
 
 ## Verification
 
-- Run checks while you implement, for example in a separate agent. Setup tests,
-  `tsc`, Vitest, `cargo fmt --check`, `git diff --check`, and the doc checks
-  (links, anchors, Mermaid) are independent. To check Mermaid, run
-  `mermaid.parse` on each block in a temporary jsdom Vitest test.
-- `pnpm build` must finish before `cargo test`, clippy or `cargo build` start,
-  because those embed `dist/` and the build rewrites it.
+- Before reporting done, run `sh .githooks/pre-commit`: the full
+  [Verify](README.md#verify) gate that every commit runs. While implementing,
+  run single checks as needed, but never start `pnpm build` while a cargo
+  command runs: cargo embeds `dist/`, which the build rewrites.
+- The hook does not check docs. Check that every local link and anchor
+  resolves, and run `mermaid.parse` on each Mermaid block in a temporary jsdom
+  Vitest test.
 - Verification agents only read and run. They keep scratch files outside the
   repository, delete any temporary tests, run no git write commands, and never
   stop the maintainer's `pnpm dev` (port 1420). Before reporting a failure in a
   file still being edited, rerun the check.
-- **Done when** the full [Verify](README.md#verify) gate passes on the final
-  files and the final report lists the files changed and why, removals,
+- **Done when** `.githooks/pre-commit` and the doc checks pass on the final
+  files, and the final report lists the files changed and why, removals,
   security findings, remaining gaps, and the files to stage.
