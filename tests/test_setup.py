@@ -17,11 +17,16 @@ HOOK = Path(__file__).resolve().parents[1] / ".githooks" / "pre-commit"
 
 
 class SetupTests(unittest.TestCase):
+    def setUp(self):
+        # setup.py reports progress and simulated failures; keep them out of the test run.
+        output = contextlib.ExitStack()
+        self.addCleanup(output.close)
+        output.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        output.enter_context(contextlib.redirect_stderr(io.StringIO()))
+
     def main_with(self, arguments, **checks):
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(setup.sys, "argv", ["setup.py", *arguments]))
-            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
             for name in ("python", "platform_deps", "rust", "node", "pnpm"):
                 stack.enter_context(patch.object(setup, f"check_{name}", return_value=checks.get(name, True)))
             self.enable_hooks = stack.enter_context(patch.object(setup, "enable_git_hooks"))
@@ -40,8 +45,7 @@ class SetupTests(unittest.TestCase):
                     return subprocess.CompletedProcess(cmd, 0 if hooks_path else 1, hooks_path)
                 return subprocess.CompletedProcess(cmd, 0, hooks_dir if cmd[1:3] == ["rev-parse", "--git-path"] else "")
 
-            with patch.object(setup, "which", return_value="/tools/git"), patch.object(setup, "run", side_effect=git), \
-                 contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(setup, "which", return_value="/tools/git"), patch.object(setup, "run", side_effect=git):
                 setup.enable_git_hooks()
         return ["git", "config", "core.hooksPath", setup.HOOKS_DIR] in calls
 

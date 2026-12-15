@@ -74,15 +74,27 @@ impl AccessState {
     }
 
     /// Loads and persists grants in `dir`; an unreadable store starts empty.
+    /// Grants made before loading stay newest, since macOS can deliver a
+    /// launch file open before setup runs.
     pub fn load(&self, dir: &Path) {
         let store = dir.join(STORE_FILE);
-        let grants = std::fs::read(&store)
+        let mut grants: Grants = std::fs::read(&store)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         let mut session = self.lock();
+        let mut changed = false;
+        for path in session.grants.documents.iter().rev() {
+            changed |= remember(&mut grants.documents, path, MAX_DOCUMENTS);
+        }
+        for path in session.grants.folders.iter().rev() {
+            changed |= remember(&mut grants.folders, path, MAX_FOLDERS);
+        }
         session.grants = grants;
         session.store = Some(store);
+        if changed {
+            session.persist();
+        }
     }
 
     pub fn grant_document(&self, canonical: &Path) {
@@ -390,6 +402,35 @@ mod tests {
         let restored = AccessState::default();
         restored.load(dir.path());
         assert_eq!(restored.lock().grants, Grants::default());
+    }
+
+    #[test]
+    fn grants_made_before_load_survive_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let earlier = AccessState::default();
+        earlier.load(dir.path());
+        earlier.grant_document(&p("/docs/stored.md"));
+        earlier.grant_document(&p("/docs/launch.md"));
+        earlier.grant_folder(&p("/projects"));
+
+        // macOS delivers a launch file open before setup loads the store.
+        let access = AccessState::default();
+        access.grant_document(&p("/docs/new.md"));
+        access.grant_document(&p("/docs/launch.md"));
+        access.load(dir.path());
+        assert_eq!(
+            access.lock().grants.documents,
+            [
+                p("/docs/launch.md"),
+                p("/docs/new.md"),
+                p("/docs/stored.md")
+            ]
+        );
+        assert!(access.has_folder(&p("/projects")));
+
+        let restored = AccessState::default();
+        restored.load(dir.path());
+        assert_eq!(restored.lock().grants, access.lock().grants);
     }
 
     #[test]
