@@ -15,7 +15,10 @@ function applyMarkdownTheme(theme: Theme): void {
     markdownStyleEl.dataset.markdownTheme = ''
     document.head.appendChild(markdownStyleEl)
   }
-  markdownStyleEl.textContent = theme === 'dark' ? darkCss : lightCss
+  // Paper is light: under the dark theme, print uses the light sheet.
+  markdownStyleEl.textContent = theme === 'dark'
+    ? `@media screen {\n${darkCss}\n}\n@media print {\n${lightCss}\n}`
+    : lightCss
 }
 
 function resolveTheme(pref: ThemePreference): Theme {

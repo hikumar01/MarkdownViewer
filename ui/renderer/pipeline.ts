@@ -15,8 +15,6 @@ import type { Plugin, Processor } from 'unified'
 import type { Root as HastRoot, Element } from 'hast'
 import { sanitizeOptions } from './sanitize'
 import { localImageUrl, resolveImageSrc } from './resolvePath'
-import { collectBundlePlugins, defaultEnabledBundles } from './bundles'
-import type { BundleId } from './bundles'
 
 const PASSTHROUGH_PREFIXES = ['data:', 'blob:'] as const
 const SHIKI_THEMES = { light: 'github-light', dark: 'github-dark' } as const
@@ -90,15 +88,10 @@ const rehypeResolveImages: Plugin<[], HastRoot> = () => {
   }
 }
 
-function buildProcessor(
-  enabled: readonly BundleId[],
-  shiki: Awaited<ReturnType<typeof createHighlighter>>,
-): Processor {
-  const { remark: bundleRemark, rehype: bundleRehype } = collectBundlePlugins(enabled)
+function buildProcessor(shiki: Awaited<ReturnType<typeof createHighlighter>>): Processor {
   return unified()
     .use(remarkParse)
     .use(remarkGfm)
-    .use(bundleRemark)
     // Keep author HTML as raw nodes; rehypeRaw parses them so rehypeSanitize can vet them.
     .use(remarkRehype, { allowDangerousHtml: true })
     // Before the mermaid/image passes so raw-HTML code blocks and <img> are handled too.
@@ -108,8 +101,6 @@ function buildProcessor(
     .use(rehypeResolveImages)
     // Before rehypeSanitize, which allows id only on headings.
     .use(rehypeSlug)
-    // Before rehypeSanitize so any HTML a bundle emits is sanitized.
-    .use(bundleRehype)
     // Before Shiki, so Shiki only highlights vetted code and its inline styles survive.
     .use(rehypeSanitize, sanitizeOptions)
     // Dual theme via CSS variables, so a theme switch needs no re-render.
@@ -119,24 +110,9 @@ function buildProcessor(
     .freeze() as unknown as Processor
 }
 
-// Frozen chains are immutable, so each enabled-bundle set gets its own processor.
-const processorCache = new Map<string, Processor>()
+let processor: Processor | undefined
 
-async function getProcessor(enabled: readonly BundleId[]): Promise<Processor> {
-  const key = [...enabled].sort().join(',')
-  let processor = processorCache.get(key)
-  if (!processor) {
-    processor = buildProcessor(enabled, await getHighlighter())
-    processorCache.set(key, processor)
-  }
-  return processor
-}
-
-export async function renderMarkdown(
-  content: string,
-  basePath: string,
-  enabledBundles: readonly BundleId[] = defaultEnabledBundles(),
-): Promise<string> {
+export async function renderMarkdown(content: string, basePath: string): Promise<string> {
   // Shiki's WASM loader calls Response.bytes(), which older WebViews lack.
   if (typeof Response.prototype.bytes !== 'function') {
     Object.defineProperty(Response.prototype, 'bytes', {
@@ -147,7 +123,7 @@ export async function renderMarkdown(
       },
     })
   }
-  const processor = await getProcessor(enabledBundles)
+  processor ??= buildProcessor(await getHighlighter())
   const file = await processor.process({ value: content, data: { basePath } })
   return String(file)
 }

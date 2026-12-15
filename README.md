@@ -228,7 +228,6 @@ The pre-paint theme script intentionally reads its stable key directly.
 | `recent` | Up to ten recent-file paths, newest first; File → Open Recent shows all of them, including the open document |
 | `lastFilePath` | Last document to attempt restoring |
 | `lastOpenFilePath` | Last successful document location used to initialize pickers |
-| `bundles` | Canonically ordered enabled extension IDs; current syntax slots are empty |
 | `recentFolders` | Up to five deduplicated recent roots, shown the same way |
 | `explorerSession` | Per-folder explorer state (expanded paths, selected file, focused tab stop, scroll) for the recent folders; restored when a folder is reopened |
 | `documentPositions` | Reading position of the last 100 documents: scroll ratio, plus the heading at the top of the preview or the editor's first visible line and cursor |
@@ -241,7 +240,7 @@ in the app data directory, not localStorage.
 | Item | Clears | Keeps |
 |---|---|---|
 | Clear Recent Items | `recent`, `recentFolders`, `documentPositions`, `explorerSession` | Everything else; no confirmation |
-| Reset Preferences… | `theme`, `toc`, `bundles` (defaults apply immediately) | Documents, recents, grants |
+| Reset Preferences… | `theme`, `toc` (defaults apply immediately) | Documents, recents, grants |
 | Forget Granted Locations… | `access-grants.json` entries | The open document and folder; locations declined this session |
 | Reset All App Data… | Closes the document and folder, then every key above, all grants and the recovery journal | Window size/position, files on disk |
 

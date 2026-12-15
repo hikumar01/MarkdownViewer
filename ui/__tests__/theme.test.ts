@@ -1,6 +1,10 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { applyThemePreference, detectTheme } from '../features/theme'
 import { getThemePreference } from '../settings'
+
+// Vitest loads CSS as empty strings; stand-ins show which sheet applies where.
+vi.mock('github-markdown-css/github-markdown-light.css?inline', () => ({ default: '.markdown-body{color:black}' }))
+vi.mock('github-markdown-css/github-markdown-dark.css?inline', () => ({ default: '.markdown-body{color:white}' }))
 
 beforeEach(() => {
   localStorage.clear()
@@ -58,6 +62,17 @@ describe('applyThemePreference', () => {
     applyThemePreference('light')
     applyThemePreference('dark')
     expect(document.head.querySelectorAll('style[data-markdown-theme]').length).toBe(1)
+  })
+
+  it('prints with the light markdown sheet under the dark theme', () => {
+    const sheet = () => document.head.querySelector('style[data-markdown-theme]')!.textContent!
+    applyThemePreference('light')
+    expect(sheet()).toBe('.markdown-body{color:black}')
+
+    applyThemePreference('dark')
+    expect(sheet()).toBe(
+      '@media screen {\n.markdown-body{color:white}\n}\n@media print {\n.markdown-body{color:black}\n}',
+    )
   })
 })
 

@@ -12,7 +12,6 @@ Specific packages, shortcuts, numeric targets and UI treatments below are
 
 - [Release validation and reliability](#release-validation-and-reliability)
 - [Explorer and document refinements](#explorer-and-document-refinements), including the [status bar](#status-bar)
-- [Markdown extensions](#markdown-extensions), including [image captions](#image-captions) and [image sizing](#image-sizing)
 - [Security regression tests](#security-regression-tests)
 - [Backlog overview](#backlog-overview)
 - [Planned keyboard shortcuts](#planned-keyboard-shortcuts)
@@ -87,84 +86,6 @@ needed data; format relative time in the UI. A proposed minute timer is not an
 excuse for repeated filesystem reads. Test unknown/future timestamps and changes
 that race with document navigation.
 
-## Markdown extensions
-
-Four empty extension slots (R1–R4) are wired in `ui/renderer/bundles.ts`. A slot
-is not an implemented syntax feature, and there is no bundle Preferences UI yet.
-Footnotes already ship through GFM.
-
-| Feature | Proposed behavior | Bundle | Safety / dependency |
-|---|---|---|---|
-| Highlight | `==text==` becomes a theme-aware mark | R1 | Candidate `remark-mark` or a custom micromark extension; distinguish equality/pseudocode and disabled behavior |
-| Superscript | `^text^`, with documented nesting/escaping | R1 | Tokenizer interaction tests |
-| Subscript | `~text~` without breaking GFM `~~text~~` | R1 | Test against GFM strikethrough; no automatic compatibility guarantee from plugin selection |
-| Definition lists | Semantic `dl`/`dt`/`dd`, including nested blockquote behavior | R2 | Review a remark extension and a narrow sanitizer schema update |
-| Abbreviations | Case-sensitive `*[ABBR]: Definition`; accessible title, excluded from code/diagrams | R2 | Parser support rather than regex over HTML |
-| Styled callouts | Semantic/themed alert blockquotes with readable fallback | R3 | Transform blockquotes structurally; test nested/unknown markers and sanitizer |
-| Image captions | Standalone images with a title become figures | R4 | [Image captions](#image-captions) |
-| Image sizing | Bounded authored dimensions | R4 | [Image sizing](#image-sizing) |
-| Math / LaTeX | Inline `$...$` and display `$$...$$` with a locally bundled renderer and fonts | — | Candidate `remark-math` + `rehype-katex`; delimiter tests, literal/error fallback, sanitization, no CDN |
-| Frontmatter display | YAML `---` / TOML `+++` metadata in a collapsible panel | — | Explicit parser; malformed data remains readable with an error indication |
-| Task list write-back | Click changes one source task, with optimistic feedback/revert | — | Source positions, line-ending preservation, conflict checks, dirty-editor interaction; undo is OP-18 |
-| Mermaid theme selection | Default/Dark/Forest/Neutral/Base plus Follow App Theme | — | Persist the choice and safely re-render; the app already follows light/dark |
-| Code filename / line numbers | Show authored filename annotations and viewer line numbers on code blocks | — | Syntax is OP-10 and scope is OP-06 in [open points](#open-points); accessible display |
-
-Task write-back's original sub-300 ms response is a proposed UX target, not a
-promise of safe disk completion. The typed full-document write path now exists;
-targeted source writes are not therefore implemented. Proposed parser packages
-are candidates only and must be checked for compatibility/maintenance before use.
-
-### Image captions
-
-**Intent.** Give standalone documentation images a visible caption without
-changing how ordinary inline images work. This belongs to proposed R4.
-
-For example, a paragraph containing only `![Architecture overview](./diagram.png "System components")`
-would render as a figure captioned "System components", with "Architecture
-overview" kept as the image's alt text.
-
-**Proposed acceptance:**
-
-- An image that is the only meaningful content in a paragraph, with a non-empty
-  title, becomes a semantic `figure` with `figcaption`.
-- Inline images retain normal image/title behavior. An empty title does not
-  create an empty figure/caption.
-- Keep accessible alt text separate from the visible caption.
-- The original proposal requested inline Markdown in captions. Decide whether
-  captions start as literal text or use a restricted inline parser; neither may
-  interpolate untrusted HTML.
-- Nested inline content, multiple images and whitespace around an image need
-  explicit tests rather than selecting only the first paragraph child.
-
-**Implementation direction.** Use a HAST transform after image resolution and
-before AST sanitation. Image sizing, if enabled, should precede figure wrapping.
-Add only the required figure/caption schema entries and review the final
-DOMPurify boundary too. The earlier illustrative transform was a sketch, not a
-complete standalone-image detector or inline-Markdown implementation.
-
-### Image sizing
-
-**Intent.** Allow authors to control document image dimensions using a bounded
-Pandoc-style attribute syntax, without exposing arbitrary CSS. An attribute
-block written directly after an image would set its size: `{width=600}` for 600
-pixels wide, `{width=50%}` for half the container width, or
-`{width=400 height=300}` to fit within a 400 × 300 pixel box.
-
-**Proposed acceptance:**
-
-- Numeric width means pixels; a bounded percentage means container-relative
-  width. Optional height preserves aspect ratio through a contain-style policy.
-- Define positive ranges, maximums, units and rounding before implementation.
-  Reject URL/expression/style injection; do not concatenate authored CSS.
-- Decide malformed/unknown-attribute behavior. The original intent was to avoid
-  breaking rendering; any ignored value should have a defined, testable fallback.
-- Test large/narrow containers, both themes, caption interaction, and export.
-
-**Implementation direction.** Parse attributes structurally; attach validated
-properties before caption wrapping. If inline styles are used, extend only the
-image dimension policy at both sanitization boundaries. Do not globally allow
-`style` on arbitrary authored elements to make one feature work.
-
 ## Security regression tests
 
 Pure policy, rendering boundaries, protocol responses, access decisions, the
@@ -215,7 +136,7 @@ The [feedback question OP-17](#open-points) applies to all of these features.
 | Feature | Retained proposal | Boundary / acceptance |
 |---|---|---|
 | Command palette | Cmd/Ctrl+K; fuzzy Commands, Recent Files and Headings; arrows/Enter | Renderer-side, window-scoped; accessible focus behavior |
-| Preferences panel | Expose existing settings and future bundle controls | Typed persistence exists; UI and interaction spec are OP-13 |
+| Preferences panel | Expose existing settings | Typed persistence exists; UI and interaction spec are OP-13 |
 | Custom CSS override | User-selected CSS after base Markdown styles, scoped to document | Explicitly trusted setting and dedicated resource design; never an author-controlled protocol escape |
 | Font size controls | Increase/decrease/reset with menu + shortcuts; proposed 12–24 px, 2 px steps, 16 px default | Decide range/zoom/accessibility and persist through settings |
 | macOS Quick Look | Finder preview without opening the main app; separate preview extension | Signing/extension target and renderer sharing; explicitly platform-specific |
@@ -231,7 +152,6 @@ appropriate supported extension API/toolchain when the feature is scheduled.
 
 | Feature | Retained proposal | Prerequisite / decision |
 |---|---|---|
-| Export PDF | Local document print/export with vector diagram quality | Print styles, page breaks, native platform API validation; do not assume an Electron-only API exists in Tauri |
 | Self-contained HTML export | Inline required CSS, local images and sanitized diagram SVG | No external assets; define active-content and file-size policy |
 | Export individual diagrams | Save SVG/PNG, proposed 2× raster density | Share safe serialization/rasterization with copy |
 | Paste image | Explicit paste writes a bounded asset and inserts a relative link | Editor prerequisite is satisfied; destination naming, overwrite, undo and orphan cleanup remain |
@@ -260,24 +180,17 @@ needed, not claims that related behavior is entirely absent.
 
 | ID | Question | Needed before |
 |---|---|---|
-| OP-06 | Are viewer code-block line numbers in scope? Editor line numbers already exist. | Code display refinement |
 | OP-07 | What is the accepted wide-table overflow behavior, including narrow windows and zoom? | Layout acceptance |
 | OP-08 | Define VoiceOver/NVDA, keyboard, reduced-motion and high-contrast acceptance. | Release |
 | OP-09 | Keep `mailto:`/`tel:` inert or support a narrow reviewed scheme policy? Unsupported clicks are already default-prevented. | Link-policy change |
-| OP-10 | Which filename/title annotation syntax should code fences display or strip? | Code metadata |
 | OP-11 | Should external reload be silent, subtly indicated, or explicitly notified? | Reload UX refinement |
 | OP-13 | Preferences panel UI/interaction design; typed settings/persistence already exist. | Exposing more settings |
 | OP-15 | Choose measured performance budgets, corpora and automation per platform. | Published performance claims |
 | OP-16 | Define meaningful diagram titles/descriptions, keyboard access and SVG semantics beyond the current generic image label. | Diagram interaction |
 | OP-17 | Define loading/error/status patterns: toast, inline error, placeholder, spinner/skeleton and progress indicator. | New feedback components |
-| OP-18 | Task write-back undo: none initially, editor-integrated undo, or separate history? | Task writes |
 | OP-21 | Keep Quick Look macOS-only or invest separately in Windows preview? Linux is not currently validated. | Shell preview integration |
 | OP-22 | Reassign/validate Presentation Mode shortcut, considering VS Code and OS/app expectations. | Presentation mode |
 | OP-23 | Keep allowing a document's own `style` on `<span>`/`<pre>`, or strip it? Shiki colors don't depend on it (it runs after sanitizing); stripping blocks styled overlays but changes how existing documents look. | Sanitizer change |
-
-The original task-write proposal favored no separate in-app undo for an initial
-version. Preserve that option, but revisit it now that a full editor exists;
-do not ship task writes that conflict silently with the editor's undo/baseline.
 
 ## Deferred scope
 

@@ -197,6 +197,15 @@ static CLOSE_FOLDER: Spec = Spec {
     enabled: Facts::has_folder,
     checked: None,
 };
+// Off while the print sheet (or any dialog) has focus, so it can't open twice.
+static PRINT: Spec = Spec {
+    id: "print-file",
+    label: "Print…",
+    shortcut: Some("CmdOrCtrl+P"),
+    action: Action::Emit("menu-print"),
+    enabled: |f| f.has_document() && f.window_focused,
+    checked: None,
+};
 
 // All but Clear Recent Items confirm in the frontend, hence ShowAndEmit.
 static CLEAR_RECENT_ITEMS: Spec = Spec {
@@ -449,6 +458,8 @@ fn layout() -> Vec<(&'static str, Vec<Entry>)> {
         Separator,
         Item(&SAVE),
         Item(&SAVE_AS),
+        Separator,
+        Item(&PRINT),
         Separator,
         Item(&CLOSE_FILE),
         Item(&CLOSE_FOLDER),
@@ -859,6 +870,7 @@ mod tests {
             enabled(&facts),
             [
                 "save-as-file",
+                "print-file",
                 "close-file",
                 "copy",
                 "select-all",
@@ -866,6 +878,10 @@ mod tests {
                 "edit-mode"
             ]
         );
+        // The print sheet takes focus; a second Print would stack on it.
+        facts.window_focused = false;
+        assert!(!enabled(&facts).contains(&"print-file"));
+        facts.window_focused = true;
         facts.report.dirty = true;
         facts.report.document = Some(DocumentKind::Markdown);
         facts.report.can_back = true;

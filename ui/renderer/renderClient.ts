@@ -1,7 +1,6 @@
 // Main-thread client for renderWorker.ts. Falls back to rendering inline when Worker is
 // missing or fails, so the worker is only a performance optimization.
 
-import { getEnabledBundles } from '../settings'
 import type { RenderRequest, RenderResponse } from './renderWorker'
 
 type Pending = { resolve: (html: string) => void; reject: (err: Error) => void }
@@ -47,25 +46,24 @@ function getWorker(): Worker | null {
   }
 }
 
-async function renderInline(content: string, basePath: string, bundles: RenderRequest['bundles']): Promise<string> {
+async function renderInline(content: string, basePath: string): Promise<string> {
   const { renderMarkdown } = await import('./pipeline')
-  return renderMarkdown(content, basePath, bundles)
+  return renderMarkdown(content, basePath)
 }
 
 export async function renderMarkdown(content: string, basePath: string): Promise<string> {
-  const bundles = getEnabledBundles()
   const w = getWorker()
-  if (!w) return renderInline(content, basePath, bundles)
+  if (!w) return renderInline(content, basePath)
 
   const id = ++seq
   try {
     return await new Promise<string>((resolve, reject) => {
       pending.set(id, { resolve, reject })
-      w.postMessage({ id, content, basePath, bundles } satisfies RenderRequest)
+      w.postMessage({ id, content, basePath } satisfies RenderRequest)
     })
   } catch {
     // Retry inline so a render is never lost.
     pending.delete(id)
-    return renderInline(content, basePath, bundles)
+    return renderInline(content, basePath)
   }
 }

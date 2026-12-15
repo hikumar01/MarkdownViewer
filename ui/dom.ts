@@ -33,3 +33,8 @@ export function showWelcomeView(): void {
 export function setEditLayout(on: boolean): void {
   getElements().app.classList.toggle('edit-mode', on)
 }
+
+// Cmd on macOS, where Ctrl+letter keys move the editor's cursor; Ctrl elsewhere.
+export function commandKey(e: KeyboardEvent): boolean {
+  return navigator.userAgent.includes('Mac') ? e.metaKey : e.ctrlKey
+}

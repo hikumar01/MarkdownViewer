@@ -15,14 +15,11 @@ import {
   clearLastFile,
   getLastOpenDir,
   setLastOpenDir,
-  getEnabledBundles,
-  setEnabledBundles,
   getRecentFolders, addRecentFolder, removeRecentFolder,
   getExplorerSession, setExplorerSession, clearExplorerSessions,
   getDocumentPosition, setDocumentPosition, clearDocumentPositions,
   resetPreferences, clearAppData,
 } from '../settings'
-import { BUNDLE_IDS, defaultEnabledBundles } from '../renderer/bundles'
 
 beforeEach(() => {
   localStorage.clear()
@@ -116,83 +113,52 @@ describe('last file / last-open dir', () => {
   })
 })
 
-describe('enabled bundles', () => {
-  it('returns the built-in default when unset', () => {
-    expect(getEnabledBundles()).toEqual(defaultEnabledBundles())
+describe('explorer persistence', () => {
+  it('deduplicates recent folders, moves reopened folders to the front, and keeps 5', () => {
+    for (let index = 0; index < 7; index++) addRecentFolder(`/folder-${index}`)
+    addRecentFolder('/folder-3')
+    expect(getRecentFolders()).toEqual(['/folder-3', '/folder-6', '/folder-5', '/folder-4', '/folder-2'])
+    removeRecentFolder('/folder-3')
+    expect(getRecentFolders()).not.toContain('/folder-3')
   })
 
-  describe('explorer persistence', () => {
-    it('deduplicates recent folders, moves reopened folders to the front, and keeps 5', () => {
-      for (let index = 0; index < 7; index++) addRecentFolder(`/folder-${index}`)
-      addRecentFolder('/folder-3')
-      expect(getRecentFolders()).toEqual(['/folder-3', '/folder-6', '/folder-5', '/folder-4', '/folder-2'])
-      removeRecentFolder('/folder-3')
-      expect(getRecentFolders()).not.toContain('/folder-3')
-    })
+  const session = (root: string) => ({ root, expanded: [root, `${root}/sub`], selected: `${root}/sub/a.txt`, focused: null, scrollTop: 32 })
 
-    const session = (root: string) => ({ root, expanded: [root, `${root}/sub`], selected: `${root}/sub/a.txt`, focused: null, scrollTop: 32 })
-
-    it('keeps explorer state per folder, newest first, for as many folders as Open Recent', () => {
-      for (let index = 0; index < 7; index++) setExplorerSession(session(`/f${index}`))
-      setExplorerSession({ ...session('/f3'), scrollTop: 8 })
-      expect(getExplorerSession('/f3')?.scrollTop).toBe(8)
-      expect(getExplorerSession('/f6')).toEqual(session('/f6'))
-      expect(getExplorerSession('/f1')).toBeNull()
-      expect(JSON.parse(localStorage.getItem(KEYS.explorer)!).map((s: { root: string }) => s.root))
-        .toEqual(['/f3', '/f6', '/f5', '/f4', '/f2'])
-      clearExplorerSessions()
-      expect(getExplorerSession('/f3')).toBeNull()
-    })
-
-    it('forgets a folder\'s explorer state when it leaves Open Recent', () => {
-      addRecentFolder('/a')
-      setExplorerSession(session('/a'))
-      setExplorerSession(session('/b'))
-      removeRecentFolder('/a')
-      expect(getExplorerSession('/a')).toBeNull()
-      expect(getExplorerSession('/b')).toEqual(session('/b'))
-    })
-
-    it('reads the single session stored by earlier releases and skips malformed entries', () => {
-      localStorage.setItem(KEYS.explorer, JSON.stringify(session('/root')))
-      expect(getExplorerSession('/root')).toEqual(session('/root'))
-      localStorage.setItem(KEYS.explorer, JSON.stringify([
-        { ...session('/bad1'), expanded: ['/bad1', 1] },
-        { ...session('/bad2'), scrollTop: -1 },
-        null,
-        session('/ok'),
-      ]))
-      expect(getExplorerSession('/bad1')).toBeNull()
-      expect(getExplorerSession('/bad2')).toBeNull()
-      expect(getExplorerSession('/ok')).toEqual(session('/ok'))
-      localStorage.setItem(KEYS.explorer, '{not json')
-      expect(getExplorerSession('/ok')).toBeNull()
-    })
+  it('keeps explorer state per folder, newest first, for as many folders as Open Recent', () => {
+    for (let index = 0; index < 7; index++) setExplorerSession(session(`/f${index}`))
+    setExplorerSession({ ...session('/f3'), scrollTop: 8 })
+    expect(getExplorerSession('/f3')?.scrollTop).toBe(8)
+    expect(getExplorerSession('/f6')).toEqual(session('/f6'))
+    expect(getExplorerSession('/f1')).toBeNull()
+    expect(JSON.parse(localStorage.getItem(KEYS.explorer)!).map((s: { root: string }) => s.root))
+      .toEqual(['/f3', '/f6', '/f5', '/f4', '/f2'])
+    clearExplorerSessions()
+    expect(getExplorerSession('/f3')).toBeNull()
   })
 
-  it('falls back to the default on malformed JSON or non-array', () => {
-    localStorage.setItem(KEYS.bundles, 'nope')
-    expect(getEnabledBundles()).toEqual(defaultEnabledBundles())
-    localStorage.setItem(KEYS.bundles, '{}')
-    expect(getEnabledBundles()).toEqual(defaultEnabledBundles())
+  it('forgets a folder\'s explorer state when it leaves Open Recent', () => {
+    addRecentFolder('/a')
+    setExplorerSession(session('/a'))
+    setExplorerSession(session('/b'))
+    removeRecentFolder('/a')
+    expect(getExplorerSession('/a')).toBeNull()
+    expect(getExplorerSession('/b')).toEqual(session('/b'))
   })
 
-  it('drops unknown ids and normalizes to canonical order', () => {
-    const reversed = [...BUNDLE_IDS].reverse()
-    localStorage.setItem(KEYS.bundles, JSON.stringify(['ghost-bundle', ...reversed]))
-    expect(getEnabledBundles()).toEqual([...BUNDLE_IDS])
-  })
-
-  it('persists an empty selection distinctly from "unset"', () => {
-    setEnabledBundles([])
-    expect(localStorage.getItem(KEYS.bundles)).toBe('[]')
-    expect(getEnabledBundles()).toEqual([])
-  })
-
-  it('round-trips a subset in canonical order', () => {
-    const first = BUNDLE_IDS[0]!
-    setEnabledBundles([first])
-    expect(getEnabledBundles()).toEqual([first])
+  it('reads the single session stored by earlier releases and skips malformed entries', () => {
+    localStorage.setItem(KEYS.explorer, JSON.stringify(session('/root')))
+    expect(getExplorerSession('/root')).toEqual(session('/root'))
+    localStorage.setItem(KEYS.explorer, JSON.stringify([
+      { ...session('/bad1'), expanded: ['/bad1', 1] },
+      { ...session('/bad2'), scrollTop: -1 },
+      null,
+      session('/ok'),
+    ]))
+    expect(getExplorerSession('/bad1')).toBeNull()
+    expect(getExplorerSession('/bad2')).toBeNull()
+    expect(getExplorerSession('/ok')).toEqual(session('/ok'))
+    localStorage.setItem(KEYS.explorer, '{not json')
+    expect(getExplorerSession('/ok')).toBeNull()
   })
 })
 
@@ -247,16 +213,14 @@ describe('reading positions', () => {
 })
 
 describe('maintenance', () => {
-  it('resetPreferences restores theme, Table of Contents and bundle defaults only', () => {
+  it('resetPreferences restores theme and Table of Contents defaults only', () => {
     setThemePreference('dark')
     setTocVisible(false)
-    setEnabledBundles([])
     addRecentFile('/a.md')
     setLastFile('/a.md')
     resetPreferences()
     expect(hasThemePreference()).toBe(false)
     expect(getTocVisible()).toBe(true)
-    expect(getEnabledBundles()).toEqual(defaultEnabledBundles())
     expect(getRecentFiles()).toEqual(['/a.md'])
     expect(getLastFile()).toBe('/a.md')
   })

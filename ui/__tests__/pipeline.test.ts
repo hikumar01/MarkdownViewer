@@ -27,20 +27,6 @@ describe('renderMarkdown', () => {
     expect(html).toContain('<strong>world</strong>')
   })
 
-  it('accepts an explicit bundle set and (with empty scaffold bundles) matches the default output', async () => {
-    const md = '# Title\n\nHello **world**.'
-    const withDefault = await renderMarkdown(md, BASE)
-    const withNone = await renderMarkdown(md, BASE, [])
-    const withAll = await renderMarkdown(md, BASE, [
-      'r1-extended-inline',
-      'r2-block-extensions',
-      'r3-callouts',
-      'r4-image-enhancements',
-    ])
-    expect(withNone).toBe(withDefault)
-    expect(withAll).toBe(withDefault)
-  })
-
   it('generates id attributes on headings (rehype-slug + sanitize clobber-prefix)', async () => {
     const html = await renderMarkdown('# My Heading\n## Sub Section', BASE)
     // rehype-sanitize prefixes ids with `user-content-` against DOM clobbering.

@@ -5,11 +5,14 @@
   --border: #d0d7de;
 }
 
-html.dark {
-  --bg: #0d1117;
-  --text: #e6edf3;
-  --text-muted: #8b949e;
-  --border: #30363d;
+/* Dark rules that colour the document are screen-only: paper prints light. */
+@media screen {
+  html.dark {
+    --bg: #0d1117;
+    --text: #e6edf3;
+    --text-muted: #8b949e;
+    --border: #30363d;
+  }
 }
 
 * {
@@ -276,6 +279,14 @@ figure.mermaid-diagram {
   margin: 1rem 0;
 }
 
+/* Diagrams render light (initMermaid); dark mode inverts them on screen only, so
+   paper gets them as rendered. hue-rotate keeps the colours' hues. */
+@media screen {
+  html.dark figure.mermaid-diagram > svg {
+    filter: invert(1) hue-rotate(180deg);
+  }
+}
+
 /* ── Image loading ─────────────────────────────────────────────────── */
 
 .img-wrapper {
@@ -421,10 +432,12 @@ figure.mermaid-empty::after { content: 'Empty diagram'; }
 }
 
 /* Shiki dual theme: html.dark selects the dark palette. */
-html.dark .shiki,
-html.dark .shiki span {
-  color: var(--shiki-dark) !important;
-  background-color: var(--shiki-dark-bg) !important;
+@media screen {
+  html.dark .shiki,
+  html.dark .shiki span {
+    color: var(--shiki-dark) !important;
+    background-color: var(--shiki-dark-bg) !important;
+  }
 }
 
 /* ── Drag-and-drop overlay ─────────────────────────────────────────── */
@@ -551,13 +564,15 @@ mark.search-current {
   border-radius: 2px;
 }
 
-html.dark mark {
-  background: color-mix(in srgb, #c8960f 40%, transparent);
-}
+@media screen {
+  html.dark mark {
+    background: color-mix(in srgb, #c8960f 40%, transparent);
+  }
 
-html.dark mark.search-current {
-  background: #c8960f;
-  color: #e6edf3;
+  html.dark mark.search-current {
+    background: #c8960f;
+    color: #e6edf3;
+  }
 }
 
 /* ── Floating Table of Contents ────────────────────────────────────── */
@@ -718,5 +733,61 @@ html.dark .copy-btn-success {
     z-index: 400;
     background: var(--bg);
     box-shadow: 4px 0 16px rgba(0, 0, 0, 0.2);
+  }
+}
+
+/* ── Print ─────────────────────────────────────────────────────────── */
+
+@media print {
+  @page { margin: 16mm; }
+
+  /* The page grows with the document instead of scrolling inside the window. */
+  body, #app, #workspace, #panes {
+    display: block;
+    height: auto;
+    overflow: visible;
+  }
+
+  #search-bar, #folder-toolbar, #explorer, #explorer-show, #editor, #welcome,
+  #toc, #drop-overlay, .copy-btn, .link-preview-tooltip {
+    display: none !important;
+  }
+
+  /* Find highlights (mark.js) stay on screen; a document's own <mark> still prints. */
+  #content mark[data-markjs] {
+    background: none;
+    color: inherit;
+    padding: 0;
+  }
+
+  #app.has-file #content,
+  #app.toc-open #content,
+  #app.text-document.edit-mode #content {
+    display: block;
+    overflow: visible;
+    margin: 0;
+    padding: 0;
+  }
+
+  /* Wrap long lines and wide tables onto the page instead of clipping them. */
+  #content pre,
+  #content pre code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  #content pre { overflow: visible; }
+  #content table { display: table; }
+
+  /* Code blocks keep their background, which print drops by default. */
+  #content pre {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  #content pre, #content blockquote, #content figure, #content tr, .img-wrapper {
+    break-inside: avoid;
+  }
+  #content h1, #content h2, #content h3, #content h4, #content h5, #content h6 {
+    break-after: avoid;
   }
 }

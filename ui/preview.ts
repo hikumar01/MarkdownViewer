@@ -12,12 +12,27 @@ import { updateSearchContent } from './features/search'
 import { getElements } from './dom'
 
 let token = 0
+let latest: Promise<void> = Promise.resolve()
 
 export function cancelPreview(): void {
   token++
 }
 
-export async function renderPreview(content: string, basePath: string): Promise<void> {
+// Resolves once the newest render has finished, including renders started while waiting.
+export async function previewSettled(): Promise<void> {
+  let waited: Promise<void>
+  do {
+    waited = latest
+    await waited.catch(() => {})
+  } while (waited !== latest)
+}
+
+export function renderPreview(content: string, basePath: string): Promise<void> {
+  latest = render(content, basePath)
+  return latest
+}
+
+async function render(content: string, basePath: string): Promise<void> {
   const mine = ++token
   const html = await renderMarkdown(content, basePath)
   if (mine !== token) return
