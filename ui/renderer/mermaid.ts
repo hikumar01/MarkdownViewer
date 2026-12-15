@@ -5,11 +5,13 @@ import { sanitizeSvgFragment } from './svgSanitize'
 // mermaidAPI.reset(). The 'mermaid-' prefix can't collide with heading ids.
 let diagramCounter = 0
 
-export function initMermaid(theme: 'default' | 'dark'): void {
+// Diagrams always render light, so paper prints them as they are; the dark theme
+// inverts them on screen with CSS, so a theme switch never re-renders.
+export function initMermaid(): void {
   mermaid.initialize({
     // We render after the HTML is in the DOM, not on DOMContentLoaded.
     startOnLoad: false,
-    theme,
+    theme: 'default',
     // Keeps HTML labels; the SVG is sanitized before insertion. Not the iframe 'sandbox' mode.
     securityLevel: 'loose',
   })
@@ -22,22 +24,6 @@ async function renderToFragment(source: string): Promise<DocumentFragment | null
   const { svg } = await mermaid.render(id, source)
   const fragment = sanitizeSvgFragment(svg)
   return fragment.firstChild ? fragment : null
-}
-
-// Re-renders in place on a theme change, preserving scroll instead of reloading the file.
-export async function rerenderMermaidTheme(container: HTMLElement): Promise<void> {
-  const figures = Array.from(
-    container.querySelectorAll<HTMLElement>('figure.mermaid-diagram[data-mermaid-src]'),
-  )
-
-  for (const figure of figures) {
-    try {
-      const fragment = await renderToFragment(figure.dataset.mermaidSrc ?? '')
-      if (fragment) figure.replaceChildren(fragment)
-    } catch {
-      // Keep the old diagram; it rendered fine before the theme change.
-    }
-  }
 }
 
 export async function renderMermaidBlocks(container: HTMLElement): Promise<void> {
@@ -68,8 +54,6 @@ export async function renderMermaidBlocks(container: HTMLElement): Promise<void>
       figure.className = 'mermaid-diagram'
       figure.setAttribute('role', 'img')
       figure.setAttribute('aria-label', 'Mermaid diagram')
-      // Lets rerenderMermaidTheme redraw without a file reload.
-      figure.dataset.mermaidSrc = source
       figure.appendChild(cleanFragment)
 
       pre.replaceWith(figure)

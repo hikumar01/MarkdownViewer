@@ -78,9 +78,9 @@ and embedded in the app.
 | Async native work | Dialogs and menu rebuilds never block the main thread, which would deadlock |
 | Explicit saves | Save, Don't Save or Cancel when leaving; the app writes only when asked, and a crash journal protects unsaved edits |
 | Heading-anchored reading positions | Images and diagrams change height after load; a heading moves with its content |
-| Syntax extensions in opt-in bundles | Future syntax ships in groups, so ordinary prose is not reinterpreted unless the user enables it |
 | Release builds optimized for size | A smaller download; the Rust side mostly does file I/O, so speed matters less there. Only the two code themes in use are shipped |
 | Full gate on every commit | A pre-commit hook runs every suite, so a failing change is caught before it reaches history |
+| PDF through the OS print dialog | The WebView already lays out the document; its print dialog saves vector PDF on both platforms, with no PDF library to ship or secure. Paper is light, whatever the screen theme |
 
 ## Document lifecycle
 
@@ -268,11 +268,15 @@ updates to forced transitive overrides.
   Reloads are debounced, keep the scroll position and never overwrite unsaved
   edits.
 - **Theme.** System, Light or Dark. The theme applies before first paint; code
-  switches palettes through CSS, and diagrams re-render.
+  and diagrams switch through CSS, so nothing re-renders: diagrams render light
+  and are inverted on screen in dark mode.
 - **Reading positions.** The last 100 documents remember the nearest heading,
   restored after navigation and restarts.
 - **Navigation, TOC and Find.** Back and Forward are in memory. The TOC
   highlights the heading in view. Find searches rendered text, not diagrams.
+- **Print.** File → Print opens the OS dialog, which also saves as PDF. It
+  prints the preview alone, unsaved edits included, always in light colours.
+  It waits up to 10 s for images.
 - **Maintenance** offers four bounded resets: Clear Recent Items, Reset
   Preferences, Forget Granted Locations and Reset All App Data.
 
@@ -310,7 +314,7 @@ commit, runs three suites:
 | Suite | Covers |
 |---|---|
 | Rust unit tests | Reading and classifying documents, atomic saves and conflicts, recovery journal, folder listing, search and symlinks, access grants, image protocol, URL and deep-link checks, navigation guard, menu rules, file-event classification |
-| UI tests (Vitest) | Document lifecycle and unsaved-changes prompts, explorer, settings, rendering and sanitizers, links, history, TOC, Find, theme, Open Recent, reading positions, menu-state reporting |
+| UI tests (Vitest) | Document lifecycle and unsaved-changes prompts, explorer, settings, rendering and sanitizers, links, history, TOC, Find, theme, printing, Open Recent, reading positions, menu-state reporting |
 | Python tests | Setup script: platform checks, pinned versions, locked installs, failures, enabling the pre-commit hook; the hook's step order |
 
 The suites stub the WebView, native dialogs, menus and OS file events, and the

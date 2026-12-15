@@ -10,7 +10,7 @@ vi.mock('../features/toc', () => ({ updateToc: vi.fn() }))
 vi.mock('../features/search', () => ({ updateSearchContent: vi.fn() }))
 vi.mock('../dom', () => ({ getElements: vi.fn() }))
 
-import { renderPreview } from '../preview'
+import { previewSettled, renderPreview } from '../preview'
 import { renderMarkdown } from '../renderer/renderClient'
 import { sanitizeHtml } from '../renderer/purify'
 import { renderMermaidBlocks } from '../renderer/mermaid'
@@ -124,5 +124,34 @@ describe('renderPreview', () => {
     expect(attachCopyButtons).toHaveBeenCalledTimes(1)
     expect(updateToc).toHaveBeenCalledTimes(1)
     expect(updateSearchContent).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('previewSettled', () => {
+  it('waits for the newest render, including one started while waiting', async () => {
+    const md1 = deferred<string>()
+    const md2 = deferred<string>()
+    vi.mocked(renderMarkdown)
+      .mockReturnValueOnce(md1.promise)
+      .mockReturnValueOnce(md2.promise)
+
+    void renderPreview('a', '')
+    let settled = false
+    const done = previewSettled().then(() => { settled = true })
+
+    void renderPreview('b', '')
+    md1.resolve('<p>1</p>')
+    await tick()
+    expect(settled).toBe(false)
+
+    md2.resolve('<p>2</p>')
+    await done
+    expect(el.innerHTML).toBe('<p>2</p>')
+  })
+
+  it('settles after a failed render', async () => {
+    vi.mocked(renderMarkdown).mockRejectedValueOnce(new Error('boom'))
+    await expect(renderPreview('x', '')).rejects.toThrow('boom')
+    await expect(previewSettled()).resolves.toBeUndefined()
   })
 })

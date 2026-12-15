@@ -1,13 +1,11 @@
 // Runs the CPU-heavy pipeline (incl. Shiki's WASM) off the UI thread.
 
 import { renderMarkdown } from './pipeline'
-import type { BundleId } from './bundles'
 
 export interface RenderRequest {
   id: number
   content: string
   basePath: string
-  bundles: BundleId[]
 }
 
 export interface RenderResponse {
@@ -25,9 +23,9 @@ interface WorkerScope {
 const ctx = self as unknown as WorkerScope
 
 ctx.onmessage = async (ev): Promise<void> => {
-  const { id, content, basePath, bundles } = ev.data
+  const { id, content, basePath } = ev.data
   try {
-    const html = await renderMarkdown(content, basePath, bundles)
+    const html = await renderMarkdown(content, basePath)
     ctx.postMessage({ id, html })
   } catch (err) {
     ctx.postMessage({ id, error: String(err) })

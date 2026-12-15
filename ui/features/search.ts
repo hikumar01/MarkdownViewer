@@ -1,4 +1,5 @@
 import Mark from 'mark.js'
+import { commandKey } from '../dom'
 
 let markInstance: Mark | null = null
 let scrollContainer: HTMLElement | null = null
@@ -121,7 +122,7 @@ export function updateSearchContent(container: HTMLElement): void {
 export function initSearch(onFind: () => void = openSearch): void {
   // Fallback for when no menu accelerator captures the shortcut.
   document.addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'f') {
+    if (commandKey(e) && e.key === 'f') {
       e.preventDefault()
       onFind()
     }

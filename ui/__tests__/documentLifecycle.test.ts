@@ -8,6 +8,7 @@ const layout = vi.hoisted(() => ({ headings: [] as Array<[string, number]> }))
 
 vi.mock('../preview', () => ({
   cancelPreview: vi.fn(),
+  previewSettled: vi.fn(async () => {}),
   renderPreview: vi.fn(async (text: string) => {
     const content = document.getElementById('content')!
     content.textContent = `Markdown: ${text}`
@@ -20,7 +21,7 @@ vi.mock('../preview', () => ({
   }),
 }))
 vi.mock('../renderer/renderClient', () => ({ renderMarkdown: vi.fn(async () => '') }))
-vi.mock('../renderer/mermaid', () => ({ initMermaid: vi.fn(), rerenderMermaidTheme: vi.fn(async () => {}) }))
+vi.mock('../renderer/mermaid', () => ({ initMermaid: vi.fn() }))
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -563,6 +564,72 @@ describe('File → Close File', () => {
     expect(core.__invokeCalls.map(call => call.cmd)).toContain('clear_recovery')
     // Rust greys out the document commands and no longer asks before quitting.
     expect(shellReport(core.__invokeCalls)).toMatchObject({ document: null, dirty: false, editMode: false })
+  })
+})
+
+describe('File → Print', () => {
+  const content = () => document.getElementById('content')!
+  // Records what #content shows when the OS print dialog would open.
+  const spyPrint = (failure?: Error) => {
+    const printed: string[] = []
+    const print = vi.fn(() => {
+      printed.push(content().textContent!)
+      return (failure ? Promise.reject(failure) : undefined) as unknown as void
+    })
+    window.print = print
+    return { print, printed }
+  }
+
+  it('prints unsaved Markdown edits without waiting for the live preview, titled after the file', async () => {
+    const { events } = await openDocument('/root/guide.md', { edit: true })
+    const { printed } = spyPrint()
+    events.__emit('menu-print', null)
+    await vi.waitFor(() => expect(printed).toEqual(['Markdown: unsaved # Guide']))
+    expect(document.title).toBe('guide')
+  })
+
+  it('prints unsaved text edits from the editor, and reports a print that fails', async () => {
+    const { events, dialog } = await openDocument('/root/notes.txt', { edit: true })
+    const { printed } = spyPrint(new Error('No printer'))
+    events.__emit('menu-print', null)
+    await vi.waitFor(() => expect(dialog.__getMessageCalls()).toContainEqual({
+      msg: 'Could not print:\nError: No printer', opts: { title: 'Print Failed', kind: 'error' },
+    }))
+    expect(printed).toEqual(['unsaved line one\nline two'])
+  })
+
+  it('opens one print dialog at a time, from the menu or Ctrl+P, and only with a document', async () => {
+    const { events } = await launch(readDocuments)
+    const { print } = spyPrint()
+    events.__emit('menu-print', null)
+    await settle()
+    expect(print).not.toHaveBeenCalled()
+
+    events.__emit('open-file', '/root/guide.md')
+    await vi.waitFor(() => expect(content().textContent).toBe('Markdown: # Guide'))
+    events.__emit('menu-print', null)
+    events.__emit('menu-print', null)
+    await vi.waitFor(() => expect(print).toHaveBeenCalled())
+    await settle()
+    expect(print).toHaveBeenCalledTimes(1)
+
+    // WebView2 would otherwise open its own print, skipping the preparation.
+    const press = (ua: string, init: KeyboardEventInit): boolean => {
+      const agent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(ua)
+      try {
+        const e = new KeyboardEvent('keydown', { key: 'p', cancelable: true, ...init })
+        document.dispatchEvent(e)
+        return e.defaultPrevented
+      } finally {
+        agent.mockRestore()
+      }
+    }
+    expect(press('Mozilla/5.0 (Windows NT 10.0)', { ctrlKey: true })).toBe(true)
+    await vi.waitFor(() => expect(print.mock.calls.length).toBeGreaterThan(1))
+
+    // On macOS, Ctrl+P stays with the editor (line up); Cmd+P prints.
+    expect(press('Mozilla/5.0 (Macintosh)', { ctrlKey: true })).toBe(false)
+    expect(press('Mozilla/5.0 (Macintosh)', { metaKey: true })).toBe(true)
   })
 })
 

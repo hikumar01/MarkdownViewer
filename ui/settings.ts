@@ -4,8 +4,6 @@
 
 import { getStorageItem, setStorageItem, removeStorageItem } from './storage'
 import type { ThemePreference } from './features/theme'
-import { BUNDLE_IDS, defaultEnabledBundles, isBundleId } from './renderer/bundles'
-import type { BundleId } from './renderer/bundles'
 
 export const KEYS = {
   theme: 'theme',
@@ -13,14 +11,13 @@ export const KEYS = {
   recent: 'recent',
   lastFile: 'lastFilePath',
   lastOpenDir: 'lastOpenFilePath',
-  bundles: 'bundles',
   recentFolders: 'recentFolders',
   explorer: 'explorerSession',
   positions: 'documentPositions',
 } as const
 
 // Keys reset by Maintenance → Reset Preferences.
-const PREFERENCE_KEYS = [KEYS.theme, KEYS.toc, KEYS.bundles] as const
+const PREFERENCE_KEYS = [KEYS.theme, KEYS.toc] as const
 
 // Recent-list sizes are set only here; Rust just bounds its IPC input.
 const MAX_RECENT_FILES = 10
@@ -257,25 +254,4 @@ export function resetPreferences(): void {
 
 export function clearAppData(): void {
   for (const key of Object.values(KEYS)) removeStorageItem(key)
-}
-
-// --- Markdown plugin bundles ------------------------------------------------
-
-// Defaults when absent or malformed; unknown ids (e.g. removed bundles) are dropped.
-export function getEnabledBundles(): BundleId[] {
-  const raw = getStorageItem(KEYS.bundles)
-  if (raw === null) return defaultEnabledBundles()
-  try {
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return defaultEnabledBundles()
-    const ids = parsed.filter((x): x is string => typeof x === 'string').filter(isBundleId)
-    return BUNDLE_IDS.filter((id) => ids.includes(id))
-  } catch {
-    return defaultEnabledBundles()
-  }
-}
-
-export function setEnabledBundles(ids: BundleId[]): void {
-  // Persist in canonical order and de-duplicated.
-  setStorageItem(KEYS.bundles, JSON.stringify(BUNDLE_IDS.filter((id) => ids.includes(id))))
 }

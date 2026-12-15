@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { message as dialogMessage, confirm as dialogConfirm } from '@tauri-apps/plugin-dialog'
 import { renderMarkdown } from './renderer/renderClient'
-import { initMermaid, rerenderMermaidTheme } from './renderer/mermaid'
+import { initMermaid } from './renderer/mermaid'
 import { detectTheme, applyThemePreference } from './features/theme'
 import type { Theme, ThemePreference } from './features/theme'
 import { attachLinkHandlers, setBasePath } from './features/links'
@@ -10,6 +10,7 @@ import { initDragDrop } from './features/drag'
 import { initToc, clearToc, toggleToc, isTocVisible, refreshTocVisibility } from './features/toc'
 import { initSearch, clearSearch, openSearch, updateSearchContent } from './features/search'
 import { clearRecentItems, syncRecentMenu } from './features/recent'
+import { printPreview } from './features/print'
 import { initShellSync, syncShell } from './shellReport'
 import type { ReportedFacts } from './shellReport'
 import {
@@ -20,8 +21,8 @@ import {
 import type { DocumentPosition } from './settings'
 import { debounce } from './debounce'
 import { AppState } from './appState'
-import { getElements, showDocument, showWelcomeView, setEditLayout } from './dom'
-import { renderPreview, cancelPreview } from './preview'
+import { getElements, showDocument, showWelcomeView, setEditLayout, commandKey } from './dom'
+import { renderPreview, cancelPreview, previewSettled } from './preview'
 import { MarkdownEditor } from './editor'
 import { isAccessDeclined, isChangedOnDisk, isFileNotFound, showPlainText } from './document'
 import type { DocumentResult, DocumentKind, SavedDocument } from './document'
@@ -102,6 +103,8 @@ function updateTitle(): void {
   // A leading bullet marks unsaved changes.
   const filename = name ? (app.dirty ? `\u2022 ${name}` : name) : ''
   invoke('set_window_title', { filename }).catch(console.error)
+  // Print dialogs name the PDF after the page title.
+  document.title = name.replace(/(.)\.[^.]+$/, '$1') || 'Markdown Viewer'
 }
 
 function shellFacts(): ReportedFacts {
@@ -421,6 +424,26 @@ async function saveAsFile(): Promise<boolean> {
   }
 }
 
+let printing = false
+
+// Prints what's on screen, unsaved edits included.
+async function printDocument(): Promise<void> {
+  if (printing || !app.filePath) return
+  printing = true
+  try {
+    const { content } = getElements()
+    if (app.editMode && app.documentKind === 'markdown') scheduleLivePreview.flush()
+    // Text edit mode hides #content behind the editor; print shows it.
+    if (app.editMode && app.documentKind === 'text') showPlainText(content, editor.getText())
+    await previewSettled()
+    await printPreview(content)
+  } catch (err) {
+    await dialogMessage(`Could not print:\n${err}`, { title: 'Print Failed', kind: 'error' })
+  } finally {
+    printing = false
+  }
+}
+
 // Resolves true once restored edits are in the editor. If their document no
 // longer opens, the journal stays for the next launch.
 async function offerUnsavedEdits(saved: Recovery): Promise<boolean> {
@@ -628,9 +651,7 @@ function showWelcome(): void {
 
 function setTheme(theme: Theme): void {
   currentTheme = theme
-  initMermaid(theme)
   if (editor.isMounted()) editor.setTheme(theme)
-  rerenderMermaidTheme(getElements().content).catch(console.error)
 }
 
 // --- Maintenance ---
@@ -705,7 +726,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   })
 
   currentTheme = detectTheme()
-  initMermaid(currentTheme)
+  initMermaid()
 
   initToc()
   initSearch(findInDocument)
@@ -746,6 +767,14 @@ window.addEventListener('DOMContentLoaded', async () => {
   await listen('toggle-edit',  () => { toggleEditMode().catch(console.error) })
   await listen('menu-save',    () => { saveFile().catch(console.error) })
   await listen('menu-save-as', () => { saveAsFile().catch(console.error) })
+  await listen('menu-print',   () => { printDocument().catch(console.error) })
+  // WebView2 takes Ctrl+P before the menu does, and its own print skips the preparation.
+  document.addEventListener('keydown', (e) => {
+    if (commandKey(e) && e.key === 'p') {
+      e.preventDefault()
+      printDocument().catch(console.error)
+    }
+  }, { capture: true })
 
   // Pre-warm Shiki's WASM engine so the first open skips the cold start.
   renderMarkdown('`_`', '').catch(() => {})

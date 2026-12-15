@@ -44,6 +44,27 @@ beforeEach(async () => {
 })
 
 describe('openSearch / closeSearch', () => {
+  it('opens from Ctrl+F, or Cmd+F on macOS, where Ctrl+F moves the editor cursor', () => {
+    const onFind = vi.fn()
+    mod.initSearch(onFind)
+    const press = (ua: string, init: KeyboardEventInit): boolean => {
+      const agent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(ua)
+      try {
+        const e = new KeyboardEvent('keydown', { key: 'f', cancelable: true, ...init })
+        document.dispatchEvent(e)
+        return e.defaultPrevented
+      } finally {
+        agent.mockRestore()
+      }
+    }
+    const windows = 'Mozilla/5.0 (Windows NT 10.0)'
+    const mac = 'Mozilla/5.0 (Macintosh)'
+
+    expect([press(windows, { ctrlKey: true }), press(windows, { metaKey: true })]).toEqual([true, false])
+    expect([press(mac, { ctrlKey: true }), press(mac, { metaKey: true })]).toEqual([false, true])
+    expect(onFind).toHaveBeenCalledTimes(2)
+  })
+
   it('opens the bar and flags the app as search-active', () => {
     mod.openSearch()
     expect(document.getElementById('search-bar')!.classList.contains('search-open')).toBe(true)
