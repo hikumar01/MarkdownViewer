@@ -109,9 +109,13 @@ sequenceDiagram
   to 50 MiB, binary content rejected. Plain text is shown literally, never as
   HTML.
 - **Saving** replaces the file atomically, so a crash leaves the previous
-  version, and keeps permissions and attributes. Each save checks that the file
-  still holds the version last read and asks before overwriting another
-  program's change. Save As writes only to the path the native dialog returned.
+  version, and keeps permissions and attributes. Where a replacement would
+  change the file's identity (hard links, another owner), the folder is not
+  writable or the rename is refused (a file held open on Windows), it writes in
+  place instead, and a crash mid-save can leave that file incomplete. Each save
+  checks that the file still holds the version last read and asks before
+  overwriting another program's change. Save As writes only to the path the
+  native dialog returned.
 - **Unsaved edits.** Closing, opening another document, Back/Forward and
   quitting ask Save, Don't Save or Cancel. A journal in the app data folder
   holds unsaved edits, so the next launch can restore them after a crash.
