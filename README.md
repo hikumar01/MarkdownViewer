@@ -19,7 +19,7 @@ For contributors:
 |---|---|---|
 | Rust and Cargo | Rust 1.100.1, pinned by `app/rust-toolchain.toml`; Cargo must also run | [rustup](https://rustup.rs) (fetches the pinned toolchain) |
 | Node.js | 26.15.0 or newer; `.node-version` selects the project version | [nodejs.org](https://nodejs.org) or a version manager such as NVS |
-| pnpm | Exactly 12.28.0 from `package.json` `packageManager` | `npm install -g pnpm@12.28.0`, or Corepack where installed (Node 25+ no longer bundles it) |
+| pnpm | Exactly 12.29.0 from `package.json` `packageManager` | `npm install -g pnpm@12.29.0`, or Corepack where installed (Node 25+ no longer bundles it) |
 | Python | 3.8+ for setup and setup tests; no third-party Python packages | [python.org](https://python.org) |
 
 macOS needs Xcode Command Line Tools (`xcode-select --install`). Windows needs
