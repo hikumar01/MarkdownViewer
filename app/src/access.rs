@@ -172,14 +172,18 @@ impl AccessState {
     }
 
     /// Whether the webview may read a file outside an open folder. Markdown
-    /// beside the current document is allowed so relative links work.
+    /// beside the current document is allowed so relative links work, but only
+    /// if it also resolves there: a sibling symlink to an outside file would
+    /// otherwise become a grant (and a save target) without a prompt.
     pub fn document_decision(
         &self,
         requested: &Path,
         canonical: &Path,
         markdown: bool,
     ) -> Decision {
-        if self.has_document(canonical) || (markdown && self.within_current_dir(requested)) {
+        let sibling_markdown =
+            markdown && self.within_current_dir(requested) && self.within_current_dir(canonical);
+        if self.has_document(canonical) || sibling_markdown {
             Decision::Allow
         } else if self.is_denied(canonical) {
             Decision::Deny
@@ -466,6 +470,20 @@ mod tests {
         assert_eq!(decide("/home/me/.zshrc", false), Decision::Ask);
         access.deny(&p("/home/me/.zshrc"));
         assert_eq!(decide("/home/me/.zshrc", false), Decision::Deny);
+    }
+
+    #[test]
+    fn sibling_symlink_to_outside_markdown_asks() {
+        let access = AccessState::default();
+        access.set_current_document(None, &p("/docs/guide.md"));
+        let decide = |requested: &str, canonical: &str| {
+            access.document_decision(&p(requested), &p(canonical), true)
+        };
+        assert_eq!(decide("/docs/link.md", "/private/diary.md"), Decision::Ask);
+        assert_eq!(
+            decide("/docs/link.md", "/docs/sub/real.md"),
+            Decision::Allow
+        );
     }
 
     #[test]

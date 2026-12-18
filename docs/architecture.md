@@ -208,6 +208,9 @@ flowchart LR
   drop, and a confirmed prompt.
 - Reading, saving, watching and listing need a grant or an open folder session.
   Anything else asks natively, and a decline is remembered for the session.
+- A Markdown link to a file in the current document's folder opens without
+  asking only if the file also resolves there, so a symlink to an outside file
+  still asks.
 - Grants persist as a capped list in the app data folder so recents keep
   working; Maintenance can forget them. They are checked by path, so
   concurrent rename races remain a [known gap](backlog.md#security-regression-tests).
